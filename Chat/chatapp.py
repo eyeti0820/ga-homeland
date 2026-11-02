@@ -64,19 +64,20 @@ from concurrent.futures import ThreadPoolExecutor
 app = FastAPI(title="GA Chat", version="0.1")
 
 from starlette.middleware.base import BaseHTTPMiddleware
-# 1029字体案2: 字体静态资源长缓存 —— StaticFiles默认无Cache-Control, iOS对无策略字体不落缓存
-# (/tmp/chatapp.log实锤: 手机每次会话全量重下同样23个子集, 全200几乎无304); iOS PWA挂起还会
-# 杀掉在途字体请求且恢复不重试 → 见面屏苹方/文楷永久混合. 字体文件按内容生成后不改动, 可immutable.
-# ⚠若将来重生成字体: 注入处加 ?v=N 破缓存, 或提示用户清PWA网站数据.
-class _FontCacheHeaders(BaseHTTPMiddleware):
+# 1029字体案2+1102-C: 静态资源长缓存 —— StaticFiles默认无Cache-Control, iOS对无策略字体/头像/图标不落缓存
+# (/tmp/chatapp.log实锤: 手机每次会话全量重下同样23个子集, 全200几乎无304; 桌面Safari对头像/图标零304);
+# iOS PWA挂起还会杀掉在途字体请求且恢复不重试 → 见面屏苹方/文楷永久混合. 字体/媒体文件按内容生成后不改动, 可immutable.
+# ⚠若换头像/图标/重生成字体: HTTP层?v=已无效(sw.js媒体键剥query) → 一律 bump sw.js 的 CACHE_V(activate清缓存重拉).
+class _StaticCacheHeaders(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         resp = await call_next(request)
         p = request.url.path
         if p.startswith("/chat/"): p = p[len("/chat"):]
-        if (p == "/media/font" or p.startswith("/media/font/")) and resp.status_code == 200:
+        # 1102-C: /media/*(字体/头像/徽章/语音) /icons/* 全 immutable; 破缓存手段见上, 勿用?v=
+        if (p.startswith("/media/") or p.startswith("/icons/")) and resp.status_code == 200:
             resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return resp
-app.add_middleware(_FontCacheHeaders)   # 先注册=内层(Strip剥前缀后此层见净路径, 兼容双写法)
+app.add_middleware(_StaticCacheHeaders)   # 先注册=内层(Strip剥前缀后此层见净路径, 兼容双写法)
 
 # tailscale serve /chat 前缀剥离: /chat/api/* -> /api/*, /chat/ -> /
 from starlette.middleware.base import BaseHTTPMiddleware

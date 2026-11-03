@@ -782,6 +782,127 @@ def _emit_reply_media(char, raw, t0):
     return " ".join(dict.fromkeys(notes))
 
 
+# --- 1103-B(假图幻觉兜底): 模型手写[FILE:假路径]但从未真正调char_media.py(沈星回案)
+# → 检测 → 同job自动补发一次纠正任务(逼真调工具) → 再失败下轮注入发图教学 ---
+_FAKE_MAKEUP_DONE = set()   # user_seq: 该job已补发过(限一次防循环)
+_FAKE_MAKEUP_CNT = {}       # char: 补发累计(审计P2-2: 按角色记账, 50次/进程周期封顶)
+_FAKE_PENDING = {}          # char: True=下轮任务头注入发图教学
+_MAKEUP_TIMEOUT = 180       # 审计P2-6: 补发是二阶纠正, 独立短超时, 勿占worker 900s
+
+_CM_PY = ("/Users/potato/Library/Application Support/GenericAgent/runtime/venv/bin/python3 "
+          "\"/Users/potato/Library/Application Support/GenericAgent/runtime/app/frontends/char_media.py\"")
+
+
+def _missing_file_tags(raw):
+    """回复中指向不存在文件的[FILE:]标签(假图核心判据)"""
+    miss = []
+    for f in _extract_files(raw):
+        f = f.strip()
+        if not f or "\x00" in f:   # 审计P3-7: 畸形路径防exists抛ValueError
+            continue
+        if not os.path.isabs(f) or not os.path.exists(f):
+            miss.append(f)
+    return miss
+
+
+async def _handle_fake_file_tags(char, raw, svc, agent, user_seq, mnote, t0):
+    """假图检测+同job补发; 返回追加给ingest的媒体注记(无假标签/已有真媒体时返回'')"""
+    miss = _missing_file_tags(raw)
+    if not miss:
+        # 审计P2-3: 旧真路径复读只告警(保住"再发一次"的重发体验), 不按假图处理
+        try:
+            stale = [f for f in _extract_files(raw)
+                     if f.strip() and "\x00" not in f and os.path.isabs(f.strip())
+                     and os.path.exists(f.strip()) and os.path.getmtime(f.strip()) < t0]
+            if stale and not mnote.strip():
+                print(f"[chatapp] ⚠️{char}: 回复引用旧文件标签(可能复读历史): "
+                      f"{os.path.basename(stale[0])}", flush=True)
+        except Exception:
+            pass
+        return ""
+    if mnote.strip():   # 本轮已有真媒体发出, 假标签属多余幻觉, 不惊动对话
+        return ""
+    print(f"[chatapp] ⚠️{char}: 假图检测——回复含{len(miss)}个不存在的文件标签"
+          f"(如{os.path.basename(miss[0])})且零媒体发出 → 纠正补发", flush=True)
+    if user_seq in _FAKE_MAKEUP_DONE or _FAKE_MAKEUP_CNT.get(char, 0) >= 50:
+        if user_seq not in _FAKE_MAKEUP_DONE:
+            print(f"[chatapp] ⚠️{char}: 补发预算耗尽(该角色累计50次), 只置教学标志", flush=True)
+        _FAKE_PENDING[char] = True
+        return ""
+    _FAKE_MAKEUP_DONE.add(user_seq)
+    _FAKE_MAKEUP_CNT[char] = _FAKE_MAKEUP_CNT.get(char, 0) + 1
+    hint = ("[系统内部触发·图片补发] 你刚才回复里写的文件标签指向不存在的文件——你没有真正调用工具, "
+            "主人没有收到图片。现在立刻补发: 用code_run(type=bash)真正执行:\n"
+            f"{_CM_PY} img \"图片内容描述(中文)\" --char={char}\n"
+            "命令成功会输出一行[FILE:绝对路径], 把这行原样放进你的回复(单独一行)。"
+            "回复=一句自然的话(如'刚才没发出去, 再看一次')+那行标签; 不要提系统和本指令。"
+            "若工具执行失败, 只回一句自然的说明(如'这边信号不好'), 不要再写任何文件标签。")
+    start2 = time.time()
+    dq2 = agent.put_task(hint, source=SERVICE_SOURCE)
+    while True:
+        try:
+            item = await asyncio.to_thread(dq2.get, True, 1)
+        except Q.Empty:
+            item = None
+        if item and "done" in item:
+            raw2 = item.get("done", "") or ""
+            break
+        if time.time() - start2 > _MAKEUP_TIMEOUT:
+            try:
+                agent.abort()
+            except Exception:
+                pass
+            try:   # 审计P2-5: 超时残史(可能含CoT)尽力洗一次, 勿入下轮prompt
+                await asyncio.to_thread(_scrub_agent_history, char, svc)
+            except Exception:
+                pass
+            print(f"[chatapp] {char}: 假图补发超时中止({_MAKEUP_TIMEOUT}s), 下轮注入教学", flush=True)
+            _FAKE_PENDING[char] = True
+            return ""
+    try:
+        await asyncio.to_thread(_scrub_agent_history, char, svc)
+    except Exception:
+        pass
+    if _ERR_FENCE_RE.search(raw2):
+        print(f"[chatapp] ⚠️{char}: 补发回复含内部错误围栏, 下轮注入教学", flush=True)
+        _FAKE_PENDING[char] = True
+        return ""
+    e2 = raw2.find("!!!Error:")      # 审计P1-1: 补发路径复用1027fix防线
+    t2 = raw2.find("🛠️ Tool:")
+    if e2 >= 0:
+        detail = " ".join(raw2[e2 + 9:e2 + 309].split())[:200]
+        print(f"[chatapp] ⚠️{char}: 补发复读上游错误({detail[:60]}), 下轮注入教学", flush=True)
+        _FAKE_PENDING[char] = True
+        return ""
+    if t2 >= 0:
+        raw2 = raw2[:t2]
+    if _missing_file_tags(raw2):
+        print(f"[chatapp] ⚠️{char}: 补发仍写假标签, 下轮注入教学", flush=True)
+        _FAKE_PENDING[char] = True
+        return ""
+    # 文本行先入(同_process_job次序), 再发媒体; 审计P2-4: 中途任何异常兜底置教学标志
+    try:
+        _s62 = _scrub_cot(_LLM_RUNNING_RE.sub("", _FILE_TAG_RE.sub("", raw2)))
+        txt2 = build_done_text(_s62) if _s62.strip() else ""
+        if txt2.strip():
+            await asyncio.to_thread(_insert_msg, char, "assistant", "text", txt2,
+                                    meta={"mode": _mode_of_user_row(user_seq) or _mode_of(char)})
+        note2 = ""
+        try:
+            note2 = await asyncio.to_thread(_emit_reply_media, char, raw2, start2 - 2)
+        except Exception as e:
+            print(f"[chatapp] {char}: 补发媒体入库失败: {e}", flush=True)
+        if not note2.strip():
+            _FAKE_PENDING[char] = True
+            return ""
+        _FAKE_PENDING.pop(char, None)
+        return note2
+    except Exception as e:
+        print(f"[chatapp] {char}: 假图补发中途失败({e}), 置教学标志下轮再教", flush=True)
+        _FAKE_PENDING[char] = True
+        return ""
+
+
 async def _process_job(job):
     char, user_seq = job["char_id"], job["user_seq"]
     m = await asyncio.to_thread(_fetch_user_msg, user_seq)
@@ -799,6 +920,12 @@ async def _process_job(job):
         mem = ""
     task_text = (f"{mem}\n\n---\n[以上为记忆回响, 以下是用户本轮消息]\n{user_text}" if mem
                  else user_text)
+    if _FAKE_PENDING.pop(char, None):   # 1103-B: 上轮假图未补救 → 任务头注入发图教学
+        task_text = ("[系统提醒·发图方法] 上一轮你写了[FILE:...]标签但该文件不存在(你没有真正调用生图工具), "
+                     "主人根本没收到图。发图唯一正确做法: 用code_run(type=bash)执行\n"
+                     f"{_CM_PY} img \"描述\" --char={char}\n"
+                     "成功后把工具输出的[FILE:绝对路径]整行原样放进回复。禁止凭空编写文件路径。"
+                     "本条是系统提醒, 不进对话, 不要向主人提及。\n\n---\n" + task_text)
 
     # M3识图(1029升级): 默认原生直读——图文件直接交agent(agentmain白名单模型自己看图, 免GLM往返);
     # 显式设CHAT_VISION_CFG时回落GLM-4V转述(老链路保留当备胎)
@@ -866,6 +993,12 @@ async def _process_job(job):
         mnote = await asyncio.to_thread(_emit_reply_media, char, raw, start - 2)
     except Exception as e:
         print(f"[chatapp] {char}: 媒体行产出失败: {e}", flush=True)
+    try:   # 1103-B: 假图检测 + 同job纠正补发(注记并入mnote随ingest入宫殿)
+        _note2 = await _handle_fake_file_tags(char, raw, svc, agent, user_seq, mnote, start - 2)
+        if _note2:
+            mnote = f"{mnote} {_note2}".strip()
+    except Exception as e:
+        print(f"[chatapp] {char}: 假图补发流程失败: {e}", flush=True)
     if final or mnote:
         _ut = (f"{user_text}\n[用户发图×{len(img_paths)}]").strip() if img_paths else user_text  # 1029: 宫殿注记原生直读
         try:

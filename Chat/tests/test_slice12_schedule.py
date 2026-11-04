@@ -8,7 +8,7 @@
       overlay_text五角色非空且含作息节
 """
 import datetime as _dt
-import asyncio, os, sys, tempfile
+import asyncio, os, re, sys, tempfile
 
 CHAT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CHAT_DIR)
@@ -51,7 +51,7 @@ check("夏以昼19:00不提云际列车(防天天长途)", "云际列车" not in
 
 line = asyncio.run(chatapp._state_line("xiazhou", now=ts(2026, 10, 31, 14, 30)))  # 周六=周末模式
 check("周六注入周末态", "周末" in line, line)
-check("周六状态行无工作日时刻段", ("-" not in line.split("(")[-1]), line)   # 1029主人: 周末可值班巡航, 断言只卡"不拼工作日时段"
+check("周六状态行无工作日时刻段", (re.search(r"\d{1,2}:\d{2}-", line) is None), line)   # 1029主人: 周末可值班巡航, 断言只卡"不拼工作日时段"; 1104: 改显式时刻模式断言(DNA切片自带括号, 原split("(")取段失真)
 
 line = asyncio.run(chatapp._state_line("lishen", now=ts(2026, 10, 29, 6, 45)))    # 晨跑段
 check("黎深06:45晨跑(主人补录段)", "晨跑" in line, line)

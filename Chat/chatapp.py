@@ -1136,16 +1136,57 @@ def _refresh_schedule_overlay(agent, char):
         print(f"[chatapp] {char}: refresh schedule overlay failed(fail-open): {e}", flush=True)
 
 
-def _meet_style_reminder():
+def _meet_style_reminder(char=None):
     """1102-E2: meet态每轮随状态行注入写法提醒; assets/personas/_meet_reminder.md 现读
     (改文即时生效零重启; 缺失/异常fail-open空串)。1101复盘: 黑名单词与例句=复读素材,
-    提醒须保持短语式正向规则、无完整句子。"""
+    提醒须保持短语式正向规则、无完整句子。
+    1103-DNA: char给定时附加 assets/personas/_{char}_dna.md (官方语料蒸馏的per-char
+    文风DNA卡: 道具词库+台词节奏, 短语式无例句; 现读零重启, 缺失fail-open跳过)。"""
+    parts = []
     try:
         p = os.path.join(GA_ROOT, "assets", "personas", "_meet_reminder.md")
         t = open(p, encoding="utf-8").read().strip().replace("\n", " · ")
-        return t
+        if t:
+            parts.append(t)
+    except Exception:
+        pass
+    if char:
+        try:
+            p2 = os.path.join(GA_ROOT, "assets", "personas", f"_{char}_dna.md")
+            t2 = open(p2, encoding="utf-8").read().strip().replace("\n", " · ")
+            if t2:
+                parts.append(t2)
+        except Exception:
+            pass
+    return " · ".join(parts)
+
+
+def _chat_dna_slice(char):
+    """1104-STEP2: 隔屏(chat态)台词DNA切片: 白名单只取【台词】/【人称】段, 其余段(括号描写
+    等)全剥(防隔屏冒括号动作, DSH审计P1-2); 人称段"括号与叙述用"改写为"自称"去meet语境
+    (P1-1); 垫"倾向参考"防句句硬贴。现读零重启(utf-8-sig防BOM), 缺失/无匹配fail-open空串。"""
+    if not char:
+        return ""
+    try:
+        p = os.path.join(GA_ROOT, "assets", "personas", f"_{char}_dna.md")
+        with open(p, encoding="utf-8-sig") as f:
+            t = f.read().strip()
     except Exception:
         return ""
+    keep, take = [], False
+    for line in t.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("【"):
+            take = s.startswith(("【台词", "【人称"))
+            if take:
+                keep.append(s.replace("括号与叙述用", "自称"))
+        elif take:
+            keep.append(s)
+    if not keep:
+        return ""
+    return "台词风格倾向(自然融入, 勿机械堆砌): " + " · ".join(keep)
 
 
 async def _state_line(char, now=None):
@@ -1169,7 +1210,7 @@ async def _state_line(char, now=None):
         if note:
             parts.append(f"备注:{note}")
         parts.append("历史旧状态行一律作废,以本行为准")   # 审计P2-9: trim淘汰旧态行后兜底
-        _rem = _meet_style_reminder()   # 1102-E2: 近端正向描写提醒(短语式无例句防复读; 文件现读)
+        _rem = _meet_style_reminder(char)   # 1102-E2+1103-DNA: 全局提醒+per-char DNA卡(现读零重启)
         if _rem:
             parts.append(_rem)
         return "[状态: " + " · ".join(parts) + "]"
@@ -1185,16 +1226,21 @@ async def _state_line(char, now=None):
                                     json.dumps(st, ensure_ascii=False))
         except Exception as e:
             print(f"[chatapp] {char}: ended noted翻位失败(下轮重试): {e}", flush=True)
+        _dna0 = _chat_dna_slice(char)   # 1104-STEP2: 见→隔屏首条也带台词DNA(此刻最易残留括号)
         return (f"[状态: 意识同步已于{_fmt_when(ended, now)}结束, 意识已回到现实身体, "
                 "你们现在是隔屏纯文字聊天 · 切回纯对白节奏, 不要用括号写动作/心理/场景"
                 "(那是意识同步的写法), 也不要责怪她的离开(结束由她发起, 好好道别不纠缠)"
-                " · 历史旧状态行一律作废,以本行为准]")
+                + ((" · " + _dna0) if _dna0 else "")
+                + " · 历史旧状态行一律作废,以本行为准]")
     # 基础行只锚定模式; 完整格式规则由persona共享块(assets/personas/_meet_format.md)常驻
     base = "[状态: 隔屏聊天 · 你们不在同一空间, 通过手机联系 · 纯文字对白, 不要用括号写动作心理场景"
     if SCHEDULE:   # 切片12: 拼当前时刻+时段活动(每轮现拼, trim裁不掉; 睡着时提示被吵醒按人设反应)
         _extra = SCHEDULE.state_extra(char, now=now)
         if _extra:
             base += " · " + _extra
+    _dna = _chat_dna_slice(char)   # 1104-STEP2: 隔屏台词DNA切片(剥括号段, 见上)
+    if _dna:
+        base += " · " + _dna
     return base + " · 历史旧状态行一律作废,以本行为准]"
 
 

@@ -4,7 +4,7 @@
 
 跑法: python3 tests/test_slice12_seamless.py  (cwd=Chat/)
 覆盖(审计P1-2): seamless位语义全链——
-  quiet纠偏切换写1 / 显式exit清0 / 非quiet真切换=真结束 / 同段承since+scene(无时限) /
+  quiet纠偏切换写1 / 1104-EX切屏(含旧壳exit参数)≠结束仍写1 / 非quiet真切换=真结束 / 同段承since+scene(无时限) /
   新段since重置 / 旧KV无seamless键兼容(meet态承=同段, chat态=新段) / scene边界(13字过32字拒)
 注: post_msg清位(chat态真发消息)涉及LLM不可直调, 由在线自证覆盖(1102已过)
 """
@@ -58,14 +58,14 @@ k3 = kv(C)
 check("同段承since(2.2s前, 旧窗早已超)", k3.get("since") == since1, f"{since1} vs {k3.get('since')}")
 check("同段承scene", k3.get("scene") == "书房", str(k3))
 
-print("== 3. 显式exit=真结束: seamless清0+下回新段 ==")
-post_mode({"char_id": C, "mode": "chat", "quiet": 1, "exit": 1})   # 前端closeMeet
+print("== 3. 1104-EX: 切屏≠结束, 旧壳exit参数被忽略: seamless仍=1+重进同段 ==")
+post_mode({"char_id": C, "mode": "chat", "quiet": 1, "exit": 1})   # 前端closeMeet(旧壳带exit)
 k4 = kv(C)
-check("exit后seamless=0", k4.get("seamless") == 0, str(k4))
-t0 = time.time(); post_mode({"char_id": C, "mode": "meet", "quiet": 1}); t1 = time.time()
+check("切屏后seamless仍=1", k4.get("seamless") == 1, str(k4))
+post_mode({"char_id": C, "mode": "meet", "quiet": 1})
 k5 = kv(C)
-check("exit后重进=新段", k5.get("since", 0) >= t0 and k5.get("since", 0) <= t1, str(k5))
-check("新段scene空", k5.get("scene") == "", str(k5))
+check("重进仍同段(since承旧)", k5.get("since", 0) == since1, str(k5))
+check("同段承scene", k5.get("scene") == "书房", str(k5))
 
 print("== 4. 非quiet真切换(落横幅)=真结束(审计P2-2) ==")
 time.sleep(0.05)
@@ -88,7 +88,7 @@ check("13字通过", sc13 == 200, f"code={sc13}")
 r32, sc32 = post_mode({"char_id": C, "mode": "meet", "scene": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二"})
 check("32字拒绝", sc32 == 400, f"code={sc32}")
 
-print("== 7. exit幂等: chat态重复exit不刷新ended_at ==")
+print("== 7. chat态重复切屏(带旧exit参数)不刷新ended_at ==")
 post_mode({"char_id": C, "mode": "chat", "quiet": 1, "exit": 1})
 e1 = kv(C).get("ended_at")
 time.sleep(0.1)

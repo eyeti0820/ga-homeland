@@ -1006,7 +1006,7 @@ $('meetArea').addEventListener('scroll',async()=>{
 async function closeMeet(){
   const cid=meetChar;meetChar=null;
   $('meetScreen').style.display='none';$('listScreen').style.display='flex';
-  if(cid){try{await api('/api/mode',{method:'POST',body:JSON.stringify({char_id:cid,mode:'chat',quiet:1,exit:1})})}catch(e){}}   /* 1102-A: 显式退出=真结束(seamless清0,下回进面新段); 纠偏/浏览切换不带exit=同段可续; 1028-LB: 退出不落横幅,回聊天屏发首条消息时惰性补"结束" */
+  if(cid){try{await api('/api/mode',{method:'POST',body:JSON.stringify({char_id:cid,mode:'chat',quiet:1})})}catch(e){}}   /* 1104-EX: 切屏≠结束(与纠偏同待遇); 段的唯一边界=消息——回聊天屏发首条消息才算结束,那时惰性补"结束"横幅 */
   refreshDigest();
 }
 /* ---------- 切片10: 场景两级级联弹层(最近×3 + 通用约会点 + 角色地盘→房间chips + 自定义) ---------- */

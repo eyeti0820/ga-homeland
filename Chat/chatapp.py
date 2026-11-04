@@ -1577,16 +1577,16 @@ async def mode_post(request: Request):
         # 1030-TE: 退出不再删KV, 改存chat态记录+ended_at; TE2: 加noted位(状态行注过
         # 一次"同步已结束"即翻位, 下轮回基础行), ended/noted纯chat切换时承旧不覆盖;
         # 1102-A seamless: scene/since保留旧值供同段延续; 新增seamless位——
-        #   exit=1(前端closeMeet显式退出) → seamless=0, 下回进面=新段(主人主动结束)
-        #   其余quiet切换(纠偏/切角色/纯浏览) → seamless=1, 重进同段延续(无时限)
+        #   1104-EX: 切屏(含closeMeet显式退出)≠结束, 永不切段; 段的唯一边界=消息:
+        #   隔屏真发消息才算结束(首条chat消息惰性补"结束"横幅+清seamless), 见面真发消息才算开始
+        #   仅非quiet直调(落横幅的真切换/运维) → seamless=0; 前端exit参数已废弃(旧壳带exit也被忽略)
         was_meet = prev.get("mode") == "meet"
-        exit_meet = bool(body.get("exit"))
         try:
             prev_ended = float(prev.get("ended_at") or 0)
         except (TypeError, ValueError):
             prev_ended = 0.0
         st = {"mode": "chat", "scene": prev.get("scene") or "", "since": float(prev.get("since") or 0), "note": "",
-              "seamless": 0 if (exit_meet or not quiet) else 1,   # 审计P2-2: 非quiet真切换(落横幅)=真结束
+              "seamless": 0 if not quiet else 1,   # 审计P2-2: 非quiet真切换(落横幅)=真结束; 1104-EX: exit不再切段
               "ended_at": ts if was_meet else prev_ended,
               "noted": False if was_meet else bool(prev.get("noted"))}
         await asyncio.to_thread(_meta_set, _meet_key(char), json.dumps(st, ensure_ascii=False))

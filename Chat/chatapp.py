@@ -1141,7 +1141,9 @@ def _meet_style_reminder(char=None):
     (改文即时生效零重启; 缺失/异常fail-open空串)。1101复盘: 黑名单词与例句=复读素材,
     提醒须保持短语式正向规则、无完整句子。
     1103-DNA: char给定时附加 assets/personas/_{char}_dna.md (官方语料蒸馏的per-char
-    文风DNA卡: 道具词库+台词节奏, 短语式无例句; 现读零重启, 缺失fail-open跳过)。"""
+    文风DNA卡: 道具词库+台词节奏, 短语式无例句; 现读零重启, 缺失fail-open跳过)。
+    1105: 主人令五角色per-char DNA卡暂停注入(秦彻卡=霸总料压不住, 用力过猛),
+    meet态只留顾漫甜宠笔法; 回滚=恢复下方if char块+备份.bak_1105_dna。"""
     parts = []
     try:
         p = os.path.join(GA_ROOT, "assets", "personas", "_meet_reminder.md")
@@ -1150,21 +1152,16 @@ def _meet_style_reminder(char=None):
             parts.append(t)
     except Exception:
         pass
-    if char:
-        try:
-            p2 = os.path.join(GA_ROOT, "assets", "personas", f"_{char}_dna.md")
-            t2 = open(p2, encoding="utf-8").read().strip().replace("\n", " · ")
-            if t2:
-                parts.append(t2)
-        except Exception:
-            pass
     return " · ".join(parts)
 
 
 def _chat_dna_slice(char):
     """1104-STEP2: 隔屏(chat态)台词DNA切片: 白名单只取【台词】/【人称】段, 其余段(括号描写
+    等全剥)——1105: 主人令暂停注入, 直接返回空串(回滚=删下面这行+备份.bak_1105_dna)。"""
+    """1104-STEP2: 隔屏(chat态)台词DNA切片: 白名单只取【台词】/【人称】段, 其余段(括号描写
     等)全剥(防隔屏冒括号动作, DSH审计P1-2); 人称段"括号与叙述用"改写为"自称"去meet语境
     (P1-1); 垫"倾向参考"防句句硬贴。现读零重启(utf-8-sig防BOM), 缺失/无匹配fail-open空串。"""
+    return ""  # 1105暂停注入(回滚=删本行)
     if not char:
         return ""
     try:

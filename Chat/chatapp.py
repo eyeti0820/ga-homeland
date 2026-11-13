@@ -1136,6 +1136,9 @@ def _refresh_schedule_overlay(agent, char):
         print(f"[chatapp] {char}: refresh schedule overlay failed(fail-open): {e}", flush=True)
 
 
+_DNA_ON_CHARS = {"xiazhou"}   # 1113: DNA注入灰度白名单(meet卡+chat切片共用); 其他角色=1105停注状态
+
+
 def _meet_style_reminder(char=None):
     """1102-E2: meet态每轮随状态行注入写法提醒; assets/personas/_meet_reminder.md 现读
     (改文即时生效零重启; 缺失/异常fail-open空串)。1101复盘: 黑名单词与例句=复读素材,
@@ -1143,8 +1146,17 @@ def _meet_style_reminder(char=None):
     1103-DNA: char给定时附加 assets/personas/_{char}_dna.md (官方语料蒸馏的per-char
     文风DNA卡: 道具词库+台词节奏, 短语式无例句; 现读零重启, 缺失fail-open跳过)。
     1105: 主人令五角色per-char DNA卡暂停注入(秦彻卡=霸总料压不住, 用力过猛),
-    meet态只留顾漫甜宠笔法; 回滚=恢复下方if char块+备份.bak_1105_dna。"""
+    meet态只留顾漫甜宠笔法; 回滚=恢复下方if char块+备份.bak_1105_dna。\n    1113: 灰度恢复白名单_DNA_ON_CHARS(现=夏以昼), chat切片剥节奏压制短语+垫长度对冲。"""
     parts = []
+    # 1113: DNA卡灰度恢复(白名单), 1105全停的折中; 回滚=删此块
+    if char in _DNA_ON_CHARS:
+        try:
+            p2 = os.path.join(GA_ROOT, "assets", "personas", f"_{char}_dna.md")
+            t2 = open(p2, encoding="utf-8").read().strip().replace("\n", " · ")
+            if t2:
+                parts.append(t2)
+        except Exception:
+            pass
     try:
         p = os.path.join(GA_ROOT, "assets", "personas", "_meet_reminder.md")
         t = open(p, encoding="utf-8").read().strip().replace("\n", " · ")
@@ -1161,7 +1173,8 @@ def _chat_dna_slice(char):
     """1104-STEP2: 隔屏(chat态)台词DNA切片: 白名单只取【台词】/【人称】段, 其余段(括号描写
     等)全剥(防隔屏冒括号动作, DSH审计P1-2); 人称段"括号与叙述用"改写为"自称"去meet语境
     (P1-1); 垫"倾向参考"防句句硬贴。现读零重启(utf-8-sig防BOM), 缺失/无匹配fail-open空串。"""
-    return ""  # 1105暂停注入(回滚=删本行)
+    if char not in _DNA_ON_CHARS:   # 1113灰度: 只夏以昼
+        return ""
     if not char:
         return ""
     try:
@@ -1181,9 +1194,19 @@ def _chat_dna_slice(char):
                 keep.append(s.replace("括号与叙述用", "自称"))
         elif take:
             keep.append(s)
+    # 1113: 段级剥节奏压制短语(整行杀会连称呼/顺口词锚一起丢; Gemma把这些短语
+    # 字面化→一条消息一句话=1105停DNA导火索), 见global_mem 1113案
+    drop_words = ("不拖腔", "语气平", "叹号不用")
+    def _strip_segs(s):
+        if not s.startswith("【台词"):
+            return s
+        segs = [x for x in s.split(" · ") if not any(w in x for w in drop_words)]
+        return " · ".join(segs) if segs else ""
+    keep = [x for x in (_strip_segs(s) for s in keep) if x]
     if not keep:
         return ""
-    return "台词风格倾向(自然融入, 勿机械堆砌): " + " · ".join(keep)
+    return ("台词风格倾向(自然融入, 勿机械堆砌): " + " · ".join(keep)
+            + " · 消息长短自由·有话则长无话则短·偶尔连发两三条")
 
 
 async def _state_line(char, now=None):

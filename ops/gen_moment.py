@@ -33,6 +33,15 @@ sys.path.insert(0, BASE)
 from gen_note_reply import setup_ga, resolve_char_session, resolve_session_duty, api, CHAR_NAME, ask_llm, tidy_lines  # noqa: E402
 
 DEFAULT_GA_ROOT = "/Users/potato/Library/Application Support/GenericAgent/runtime/app"
+
+# 日轮值表(1226主人定): 按上号班时段排序, day%5 取当日轮值者; 改顺序只动这一行
+MOMENT_ROSTER = ["xiazhou", "shenxinghui", "lishen", "qiyu", "qinche"]
+
+
+def roster_holder(day: int) -> str:
+    return MOMENT_ROSTER[day % len(MOMENT_ROSTER)]
+
+
 SEEDS = json.load(open(os.path.join(ROOT, "seeds", "moments_seeds.json"), encoding="utf-8"))
 SEEDS_USED_PATH = os.path.join(ROOT, "seeds", "moments_seeds_used.json")
 SEED_REUSE_WINDOW = 10  # 最近用过的N个事件种子不再抽（防同一事件反复发圈）
@@ -572,10 +581,20 @@ def main():
     ap.add_argument("--interact", action="store_true", help="回评主人模式")
     ap.add_argument("--cross", action="store_true", help="互评模式")
     ap.add_argument("--npc-comment", action="store_true", help="剧情NPC评论模式")
+    ap.add_argument("--roster", action="store_true",
+                    help="日轮值门禁: 仅配合 --free 或 --npc-comment 生效, 当日轮值者不是 --actor 时打印[roster]并 exit 0; 单独配 --interact/--cross/裸跑无影响; --force 可穿透")
     ap.add_argument("--lore-file", help="世界知识文件路径（注入模板 {{lore}}，位于 persona 之后；不传则置空）")
     args = ap.parse_args()
     if args.actor not in CHAR_NAME:
         raise SystemExit(f"未知角色 {args.actor}，可选：{'/'.join(CHAR_NAME)}")
+    # 日轮值门禁(1226): 只在 free/npc-comment 且未 --force 时生效, 在 setup_ga / 任何 HTTP 前拦截
+    if args.roster and (args.free or args.npc_comment) and not args.force:
+        today = datetime.date.today()
+        holder = roster_holder(today.timetuple().tm_yday)
+        if args.actor != holder:
+            mode = "npc-comment" if args.npc_comment else "free"
+            print(f"[roster] {today.isoformat()} 轮值={holder}, 非{args.actor}, 跳过{mode}")
+            sys.exit(0)
     llmcore, char_config, persona = setup_ga(args.ga_root, args.actor)
     args.actor_id = actor_id_of(args.api, args.actor)
     if args.interact:

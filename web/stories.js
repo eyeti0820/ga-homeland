@@ -15,9 +15,20 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 async function jget(url) { const r = await fetch(url); if (!r.ok) throw r.status; return r.json(); }
+// 1221: 422 时解析 FastAPI detail，只显示字段+原因（原来直接抛响应体原文，超长 input 会被整段回显进报错）
 async function jsend(method, url, body) {
   const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : null });
-  if (!r.ok) throw (await r.text().catch(() => r.status));
+  if (!r.ok) {
+    let msg = "";
+    const txt = await r.text().catch(() => "");
+    try {
+      const d = JSON.parse(txt).detail;
+      if (typeof d === "string") msg = d;
+      else if (Array.isArray(d) && d.length)
+        msg = d.slice(0, 3).map(x => `${(x.loc || []).slice(-1)[0] || "字段"}：${x.msg}`).join("；");
+    } catch (e) { /* 非 JSON 响应 */ }
+    throw new Error(msg ? `${msg}（HTTP ${r.status}）` : (txt || r.status));
+  }
   return r.status === 204 ? null : r.json().catch(() => null);
 }
 function fmtTime(ts) {
@@ -90,11 +101,12 @@ async function renderDetail(sid) {
   head.appendChild(el("h1", null, esc(s.title)));
   head.appendChild(el("div", "fields",
     `执笔：${(s.cast || []).map(c => `<b>${esc(CAST[c] || c)}</b>`).join(" · ")}`));
-  if (s.background || s.user_identity) {
+  if (s.background || s.user_identity || s.style?.tone) {
     const det = el("details", "st-setting");
     det.appendChild(el("summary", null, "📖 背景与你的身份（点击展开）"));
     if (s.background) det.appendChild(el("div", "set-body", esc(s.background)));
     if (s.user_identity) det.appendChild(el("div", "set-body set-id", `【你的身份】\n${esc(s.user_identity)}`));
+    det.appendChild(el("div", "set-body set-id", `【文风契约】\n${s.style?.tone ? esc(s.style.tone) : "（空 · 使用默认文风）"}`));
     head.appendChild(det);
   }
   const bv = el("div", "st-bible");
@@ -190,9 +202,10 @@ async function renderDetail(sid) {
     catch (e) { alert("操作失败：" + e); }
   };
   const bNote = el("button", "d-btn primary", "🎬 贴纸条");
+  const bEdit = el("button", "d-btn", "⚙️ 编辑设定");
   const bSeg = el("button", "d-btn", "✍️ 插一段正文");
   const bDel = el("button", "d-btn warn", "🗑 删除故事");
-  ops.append(bToggle, bNote, bSeg, bDel);
+  ops.append(bToggle, bNote, bEdit, bSeg, bDel);
   dir.appendChild(ops);
 
   const noteP = el("div", "d-panel");
@@ -207,7 +220,41 @@ async function renderDetail(sid) {
     try { await jsend("POST", `${API}/${sid}/chapters`, { kind: "master_note", content: t }); renderDetail(sid); }
     catch (e) { noteErr.textContent = "失败：" + esc(e); noteErr.style.display = "block"; }
   };
-  bNote.onclick = () => { noteP.classList.toggle("show"); segP.classList.remove("show"); };
+  bNote.onclick = () => { noteP.classList.toggle("show"); editP.classList.remove("show"); segP.classList.remove("show"); };
+
+  /* 1221: 书级设定编辑——背景/身份/文风契约，保存后下一章续写即吃到新 prompt（免删书重建） */
+  const editP = el("div", "d-panel");
+  editP.innerHTML = `<label style="font-size:12.5px;color:var(--ink-soft);letter-spacing:.08em">故事背景（最多 20000 字）</label>
+    <textarea name="background" rows="8" maxlength="20000"></textarea>
+    <div class="bg-cnt" style="font-size:12px;opacity:.65;text-align:right;margin-top:-4px"></div>
+    <label style="font-size:12.5px;color:var(--ink-soft);letter-spacing:.08em">你的身份（最多 4000 字）</label>
+    <textarea name="user_identity" rows="5" maxlength="4000"></textarea>
+    <label style="font-size:12.5px;color:var(--ink-soft);letter-spacing:.08em">文风契约 tone（可空＝默认文风；填写则整段替换，对剧情走向有最高优先级）</label>
+    <textarea name="tone" rows="6" maxlength="8000" placeholder="留空＝默认文风"></textarea>
+    <div class="d-row"><span class="d-tip">保存后从下一章起生效</span><button class="d-btn primary">保存设定</button></div>`;
+  const editErr = el("div", "d-err");
+  editP.appendChild(editErr);
+  const eb = editP.querySelector.bind(editP);
+  eb('textarea[name="background"]').value = s.background || "";
+  eb('textarea[name="user_identity"]').value = s.user_identity || "";
+  eb('textarea[name="tone"]').value = s.style?.tone || "";
+  const ebg = eb('textarea[name="background"]'), ebgc = eb(".bg-cnt");
+  const updEBg = () => {
+    ebgc.textContent = `${ebg.value.length} / 20000 字`;
+    ebgc.style.color = ebg.value.length >= 20000 ? "#e05c5c" : "";
+  };
+  ebg.addEventListener("input", updEBg); updEBg();
+  eb(".d-btn.primary").onclick = async () => {
+    try {
+      await jsend("PATCH", `${API}/${sid}`, {
+        background: ebg.value.trim(),
+        user_identity: eb('textarea[name="user_identity"]').value.trim(),
+        style_json: JSON.stringify({ ...s.style, tone: eb('textarea[name="tone"]').value.trim() }),
+      });
+      renderDetail(sid);
+    } catch (e) { editErr.textContent = "失败：" + esc(e); editErr.style.display = "block"; }
+  };
+  bEdit.onclick = () => { editP.classList.toggle("show"); noteP.classList.remove("show"); segP.classList.remove("show"); };
 
   const segP = el("div", "d-panel");
   segP.innerHTML = `<input type="text" placeholder="这段的小标题（可空）">
@@ -222,14 +269,14 @@ async function renderDetail(sid) {
     try { await jsend("POST", `${API}/${sid}/chapters`, { kind: "master_seg", title, content }); renderDetail(sid); }
     catch (e) { segErr.textContent = "失败：" + esc(e); segErr.style.display = "block"; }
   };
-  bSeg.onclick = () => { segP.classList.toggle("show"); noteP.classList.remove("show"); };
+  bSeg.onclick = () => { segP.classList.toggle("show"); noteP.classList.remove("show"); editP.classList.remove("show"); };
 
   bDel.onclick = async () => {
     if (!confirm(`确定删除《${s.title}》？所有章节一并删除，不可恢复。`)) return;
     try { await jsend("DELETE", `${API}/${sid}`); location.hash = "#/"; }
     catch (e) { alert("删除失败：" + e); }
   };
-  dir.append(noteP, segP);
+  dir.append(noteP, editP, segP);
   view.appendChild(dir);
   metaEl.textContent = `— ${s.title} · ${s.chapter_by_chars || 0} 章 · ${s.enabled ? "更新中" : "停更"} —`;
 }
@@ -246,14 +293,15 @@ function renderNew() {
     <h1>开新故事</h1>
     <label>书名</label>
     <input type="text" name="title" maxlength="60" placeholder="例：雨夜航灯" required>
-    <label>故事背景（这段 IF 平行线的设定，一两句话）</label>
-    <textarea name="background" rows="6" placeholder="例：临空市暴雨季，你是航管局新来的管制员"></textarea>
+    <label>故事背景（这段 IF 平行线的设定；支持长篇预设，最多 20000 字）</label>
+    <textarea name="background" rows="6" maxlength="20000" placeholder="例：临空市暴雨季，你是航管局新来的管制员"></textarea>
+    <div class="bg-cnt" style="font-size:12px;opacity:.65;text-align:right;margin-top:-4px">0 / 20000 字</div>
     <label>你的身份（你想以什么身份出场，可空，支持完整人设）</label>
     <textarea name="user_identity" maxlength="4000" rows="5" placeholder="例：刚调来星港的管制员；或贴完整人设（姓名/外貌/性格/Evol 等）"></textarea>
     <label>执笔阵容（点选角色，可多选）</label>
     <div class="cast-pick">${Object.entries(CAST).map(([k, v]) => `<span class="c-chip" data-slug="${k}">${v}</span>`).join("")}</div>
-    <label>写作偏好（可空，例：节奏慢一点 / 多写日常）</label>
-    <input type="text" name="pace" placeholder="自由发挥就填空">
+    <label>文风契约 tone（可空＝默认文风；填写则整段替换默认文风，对剧情走向有最高优先级）</label>
+    <textarea name="tone" rows="6" maxlength="8000" placeholder="例：本书为卡牌驱动冒险小说，每章至少一次抽卡事件，卡面结果直接改变局面；危机对抗可作本章主线（留空＝默认文风）"></textarea>
     <div class="f-actions">
       <label style="display:flex;align-items:center;gap:6px;margin:0;font-size:13px">
         <input type="checkbox" name="enabled" checked> 建好就开始更新
@@ -262,17 +310,25 @@ function renderNew() {
     </div>
     <div class="d-err"></div>`;
   f.querySelectorAll(".c-chip").forEach(ch => ch.onclick = () => ch.classList.toggle("on"));
+  // 1221: 背景字数实时计数（上限 20000 与服务端 BACKGROUND_MAX 对齐；超限原来要提交才报错）
+  const bg = f.elements.background, bgc = f.querySelector(".bg-cnt");
+  const updBg = () => {
+    bgc.textContent = `${bg.value.length} / 20000 字`;
+    bgc.style.color = bg.value.length >= 20000 ? "#e05c5c" : "";
+  };
+  bg.addEventListener("input", updBg); updBg();
   f.onsubmit = async (ev) => {
     ev.preventDefault();
     const err = f.querySelector(".d-err");
     const cast = [...f.querySelectorAll(".c-chip.on")].map(c => c.dataset.slug);
     if (!cast.length) { err.textContent = "至少选一位执笔角色"; err.style.display = "block"; return; }
+    const tone = f.elements.tone.value.trim();
     const body = {
       title: f.elements.title.value.trim(),
       background: f.elements.background.value.trim(),
       user_identity: f.elements.user_identity.value.trim(),
       cast_json: JSON.stringify(cast),
-      style_json: JSON.stringify({ note: f.elements.pace.value.trim() }),
+      style_json: JSON.stringify(tone ? { tone } : {}),
       enabled: f.enabled.checked ? 1 : 0,
     };
     if (!body.title) { err.textContent = "书名不能为空"; err.style.display = "block"; return; }

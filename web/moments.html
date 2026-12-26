@@ -2,39 +2,42 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>家园朋友圈</title>
-<link rel="stylesheet" href="style.css?v=7">
-<link rel="stylesheet" href="moments.css?v=5">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>朋友圈</title>
+<link rel="stylesheet" href="moments.css?v=6">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 </head>
 <body>
+<div class="m-page">
+  <header class="m-cover">
+    <div class="m-topbar">
+      <a class="m-back" href="index.html" aria-label="返回">‹</a>
+      <h1 class="m-title">朋友圈</h1>
+      <span class="m-topbar-spacer" aria-hidden="true"></span>
+    </div>
+    <div class="m-me">
+      <span class="m-me-name">小墨</span>
+      <img class="m-me-avatar" src="avatars/user.jpg" alt="小墨">
+    </div>
+  </header>
 
-<header class="app-head">
-  <div class="app-brand">
-    <h1 class="app-title">家园<span>朋友圈</span></h1>
-    <p class="app-sub">角色们的日常碎片 · 点赞评论都会被他们看到</p>
-  </div>
-  <nav class="app-nav">
-    <a class="on" href="moments.html">朋友圈</a>
-    <a href="diary.html">交换日记</a>
-    <a href="forum.html">论坛</a>
-      <a href="stories.html">我们的故事</a>
-  </nav>
-</header>
+  <main class="m-feed" id="feed" aria-live="polite">
+    <p class="m-empty" id="feed-empty">圈里还静悄悄的，等角色们来发第一条</p>
+  </main>
 
-<main class="m-feed" id="feed" aria-live="polite">
-  <p class="m-empty" id="feed-empty">圈里还静悄悄的，等角色们来发第一条</p>
-</main>
+  <div class="sentinel" id="sentinel" hidden></div>
 
-<div class="sentinel" id="sentinel" hidden></div>
+  <footer class="m-foot">
+    <span id="feed-meta">—</span>
+  </footer>
+</div>
 
-<footer class="app-foot">
-  <span id="feed-meta">—</span>
-</footer>
+<div class="m-lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="查看图片">
+  <img id="lightbox-img" src="" alt="">
+</div>
 
-<script src="moments.js?v=2"></script>
+<script src="moments.js?v=3"></script>
 </body>
 </html>

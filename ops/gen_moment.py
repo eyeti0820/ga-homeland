@@ -15,12 +15,16 @@
     3) 相似度门：生成结果与本角色近期 post 相似度 > 0.7 → 重试一次，仍超 → 放弃
 """
 import argparse
+import base64
+import datetime
 import difflib
 import json
 import os
 import random
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -32,6 +36,146 @@ DEFAULT_GA_ROOT = "/Users/potato/Library/Application Support/GenericAgent/runtim
 SEEDS = json.load(open(os.path.join(ROOT, "seeds", "moments_seeds.json"), encoding="utf-8"))
 SEEDS_USED_PATH = os.path.join(ROOT, "seeds", "moments_seeds_used.json")
 SEED_REUSE_WINDOW = 10  # 最近用过的N个事件种子不再抽（防同一事件反复发圈）
+
+# 本地生图 API（Mac Studio 自建，Tailscale 域名；详见 task spec_common）
+IMAGE_API_URL = "https://potatomac-studio.tailbcb960.ts.net/img/v1/images/generations"
+IMAGE_API_KEY = "ga-local"
+IMAGE_MODEL = "qwen-image-2.1"
+IMAGE_SIZE = "1024x1024"
+IMAGE_TIMEOUT = 300
+IMAGE_RETRIES = 1
+MOMENTS_DIR = os.path.join(ROOT, "web", "assets", "moments")
+MAX_IMAGE_PROMPTS = 3
+IMAGE_PROMPT_MAX = 120  # 契约 ≤60 字，代码硬兜底 120
+IMAGE_TOTAL_BUDGET = 480  # 生图总时长预算（秒）
+
+
+def _image_prompt(prompt):
+    """补齐画面无文字/水印约束。"""
+    p = (prompt or "").strip()
+    if "不出现文字" not in p or "水印" not in p:
+        p = p.rstrip("，。；; ") + ("，" if p else "") + "画面中不出现文字、水印"
+    return p
+
+
+def gen_image(prompt, out_path, timeout=IMAGE_TIMEOUT, retries=IMAGE_RETRIES):
+    """调用本地生图 API 生成一张图写入 out_path（二进制）；失败重试 retries 次，最终失败抛异常。
+    T2 可直接 import 复用。只用 stdlib urllib.request。"""
+    payload = {"model": IMAGE_MODEL, "prompt": _image_prompt(prompt), "size": IMAGE_SIZE}
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(
+                IMAGE_API_URL, data=data, method="POST",
+                headers={"Content-Type": "application/json",
+                         "Authorization": f"Bearer {IMAGE_API_KEY}"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8")
+            obj = json.loads(raw)
+            data_list = obj.get("data") or []
+            b64 = (data_list[0] or {}).get("b64_json") if data_list else None
+            if not b64:
+                raise RuntimeError(f"响应缺少 data[0].b64_json: {raw[:120]}")
+            png = base64.b64decode(b64)
+            if not png:
+                raise RuntimeError("b64_json 解码为空")
+            with open(out_path, "wb") as f:
+                f.write(png)
+            return out_path
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                pass
+            last_err = RuntimeError(f"HTTP {e.code}: {detail or e.reason}")
+        except Exception as e:
+            last_err = e
+        if attempt < retries:
+            print(f"[warn] 生图失败，重试({attempt + 1}/{retries}): {last_err}")
+            time.sleep(1)
+    raise RuntimeError(str(last_err) or last_err.__class__.__name__)
+
+
+def _next_image_name(actor, k, now=None, rerun=False):
+    """同日同角色重跑防覆盖：基础名已存在（或本次为同日重跑）则追加 _HHMM；仍冲突则 _HHMMSS / 序号。"""
+    now = now or datetime.datetime.now()
+    date_s, hm, hms = now.strftime("%Y%m%d"), now.strftime("%H%M"), now.strftime("%H%M%S")
+    base = f"mnt_{date_s}_{actor}_{k}.png"
+    if not rerun and not os.path.exists(os.path.join(MOMENTS_DIR, base)):
+        return base
+    candidates = [
+        f"mnt_{date_s}_{actor}_{k}_{hm}.png",
+        f"mnt_{date_s}_{actor}_{k}_{hms}.png",
+    ]
+    for name in candidates:
+        if not os.path.exists(os.path.join(MOMENTS_DIR, name)):
+            return name
+    n = 2
+    while True:
+        name = f"mnt_{date_s}_{actor}_{k}_{hms}_{n}.png"
+        if not os.path.exists(os.path.join(MOMENTS_DIR, name)):
+            return name
+        n += 1
+
+
+def generate_moment_images(prompts, actor):
+    """逐条生图（单张失败重试1次并跳过）；返回相对 web 根的路径列表；全失败返回 []。"""
+    if not prompts:
+        return []
+    os.makedirs(MOMENTS_DIR, exist_ok=True)
+    today_prefix = f"mnt_{datetime.datetime.now().strftime('%Y%m%d')}_{actor}_"
+    rerun = any(f.startswith(today_prefix) and f.endswith(".png")
+                for f in os.listdir(MOMENTS_DIR))
+    images, errors = [], []
+    started = time.time()
+    for k, prompt in enumerate(prompts, 1):
+        if time.time() - started > IMAGE_TOTAL_BUDGET:
+            print("[skip] image budget exceeded")
+            break
+        fname = _next_image_name(actor, k, rerun=rerun)
+        out_path = os.path.join(MOMENTS_DIR, fname)
+        print(f"[info] 正在生成配图 {k}/{len(prompts)}：{prompt[:50]}")
+        try:
+            gen_image(prompt, out_path)
+            images.append(f"assets/moments/{fname}")
+            print(f"[ok] 配图{k}已保存：assets/moments/{fname}")
+        except Exception as e:
+            if os.path.exists(out_path):
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+            errors.append(str(e))
+            print(f"[warn] 配图{k}生成失败: {e}")
+    if not images and errors:
+        print(f"[warn] 图片生成失败: {'; '.join(errors)[:300]}")
+    return images
+
+
+def extract_image_prompts(out):
+    """从模型输出提取配图提示词：逐条 tidy_lines+strip、过滤空串、最多 3 条。"""
+    raw = out.get("image_prompts") if isinstance(out, dict) else None
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    prompts = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        p = tidy_lines(item).strip()
+        if not p:
+            continue
+        if len(p) > IMAGE_PROMPT_MAX:
+            p = p[:IMAGE_PROMPT_MAX]
+            print("[warn] image prompt truncated")
+        prompts.append(p)
+        if len(prompts) >= MAX_IMAGE_PROMPTS:
+            break
+    return prompts
 
 # 角色关系提示（互评用，简化版；后续可挪进 seeds）
 # 1012: value 尾部追加互称指引(互评B药方)——模型曾把对主人的爱称扣到圈主头上(小猫/宝宝/小墨), 明确给ta"对这个人怎么叫"的出口
@@ -189,6 +333,7 @@ def run_post(args, llmcore, char_config, persona):
     print(f"== 发圈任务：{CHAR_NAME[args.actor]} | 种子: {seed['event']} / {seed['mood']} / {seed['scene']}")
     if args.dry_run:
         print(prompt)
+        print("将生成的配图提示词: [...]")
         print("== dry-run 结束，未调模型未写库")
         return 0
 
@@ -199,7 +344,8 @@ def run_post(args, llmcore, char_config, persona):
         if body is None:
             print("[fail] 模型双渠道失败，本条朋友圈不发")
             return 1
-        content = tidy_lines((parse_json_loose(body).get("content") or "").strip())
+        out = parse_json_loose(body)
+        content = tidy_lines((out.get("content") or "").strip())
         if not content:
             print(f"[retry{attempt}] 输出解析为空，原始：{body[:120]}")
             continue
@@ -207,9 +353,27 @@ def run_post(args, llmcore, char_config, persona):
         if worst > 0.7:
             print(f"[retry{attempt}] 相似度 {worst:.2f} > 0.70，重试")
             continue
-        r = api(base, "POST", "/api/posts", {
-            "actor_id": aid, "content": content, "gen_task_id": f"gen_moment:{today}:{args.actor}"})
+        # 内容过门 → 入库前生图（全失败也照发纯文字圈，绝不因生图丢圈）
+        image_prompts = extract_image_prompts(out)
+        images = []
+        if os.environ.get("GA_MOMENTS_NO_IMAGE") == "1":
+            print("[info] GA_MOMENTS_NO_IMAGE=1，跳过配图生成")
+        else:
+            print(f"将生成的配图提示词: {image_prompts}")
+            if image_prompts:
+                try:
+                    images = generate_moment_images(image_prompts, args.actor)
+                except Exception as e:
+                    print(f"[warn] 图片生成失败: {e}")
+                    images = []
+        payload = {"actor_id": aid, "content": content,
+                   "gen_task_id": f"gen_moment:{today}:{args.actor}"}
+        if images:
+            payload["images"] = images
+        r = api(base, "POST", "/api/posts", payload)
         print(f"[ok] 已发圈 post_id={r['id']}：{content}")
+        if images:
+            print(f"[ok] 配图：{', '.join(images)}")
         from homeland_ingest import homeland_ingest
         homeland_ingest(char_config, "moment", "朋友圈", "发了新朋友圈动态", content)
         st = load_seed_used()

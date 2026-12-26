@@ -6,20 +6,47 @@
   楼中楼回复写 unread(kind='master_reply')，供 gen_moment 下一窗口"看到"并回评。
 - 角色互评/角色点赞不写 unread（节奏由 ops 层控制，避免互相打扰刷屏）。
 """
+import json
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from .. import config
 from ..deps import get_db
 
 router = APIRouter(prefix="/api", tags=["moments"])
 
 
+def _validate_images(images: list[str]) -> list[str]:
+    """校验朋友圈配图相对路径：0~9 张、每条≤120 字符、相对路径且位于 assets/moments/。"""
+    if len(images) > 9:
+        raise ValueError("images 数量不能超过 9 张")
+    for i, p in enumerate(images):
+        if len(p) > 120:
+            raise ValueError(f"images[{i}] 长度不能超过 120 字符")
+        if p.startswith("/"):
+            raise ValueError(f"images[{i}] 必须是相对路径，不能以 / 开头")
+        if ".." in p:
+            raise ValueError(f"images[{i}] 不能包含 ..")
+        if "%" in p or "\\" in p:
+            raise ValueError(f"images[{i}] 不能包含 % 或 \\")
+        if not p.startswith("assets/moments/"):
+            raise ValueError(f"images[{i}] 必须以 assets/moments/ 开头")
+    return images
+
+
 class PostIn(BaseModel):
     actor_id: int
     content: str = Field(min_length=1, max_length=1000)
+    images: list[str] = Field(default_factory=list)
     gen_task_id: Optional[str] = None
+
+    @field_validator("images")
+    @classmethod
+    def _check_images(cls, v: list[str]) -> list[str]:
+        return _validate_images(v)
 
 
 class CommentIn(BaseModel):
@@ -80,8 +107,9 @@ def _post_dict(conn, row) -> dict:
 def create_post(body: PostIn, conn=Depends(get_db)):
     _actor(conn, body.actor_id)
     cur = conn.execute(
-        "INSERT INTO posts(actor_id, content, gen_task_id) VALUES (?,?,?)",
-        (body.actor_id, body.content.strip(), body.gen_task_id),
+        "INSERT INTO posts(actor_id, content, images_json, gen_task_id) VALUES (?,?,?,?)",
+        (body.actor_id, body.content.strip(),
+         json.dumps(body.images, ensure_ascii=False), body.gen_task_id),
     )
     conn.commit()
     return get_post(cur.lastrowid, conn)
@@ -219,16 +247,44 @@ def _master_guard(conn, actor_id: int):
         raise HTTPException(403, "仅主人可删除自己发的内容")
 
 
+def _unlink_moment_images(images_json: str):
+    """删圈后清理该 post 指向 web/assets/moments/ 的配图文件（不存在/非法路径忽略）。"""
+    try:
+        images = json.loads(images_json or "[]")
+    except (TypeError, ValueError):
+        return
+    if not isinstance(images, list):
+        return
+    moments_dir = (Path(config.WEB_ROOT) / "assets" / "moments").resolve()
+    for rel in images:
+        if not isinstance(rel, str) or rel.startswith("/") or ".." in rel:
+            continue
+        if not rel.startswith("assets/moments/"):
+            continue
+        try:
+            target = (Path(config.WEB_ROOT) / rel).resolve()
+            target.relative_to(moments_dir)   # 只允许删 moments 目录内的文件
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if target.is_file():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+
+
 @router.delete("/posts/{post_id}")
 def delete_post(post_id: int, conn=Depends(get_db)):
     post = _post(conn, post_id)
     _master_guard(conn, post["actor_id"])
+    images_json = post["images_json"]
     for r in conn.execute("SELECT id FROM comments WHERE post_id=?", (post_id,)).fetchall():
         conn.execute("DELETE FROM unread_interactions WHERE kind='master_comment' AND ref_id=?", (r["id"],))
     conn.execute("DELETE FROM comments WHERE post_id=?", (post_id,))
     conn.execute("DELETE FROM likes WHERE post_id=?", (post_id,))
     conn.execute("DELETE FROM posts WHERE id=?", (post_id,))
     conn.commit()
+    _unlink_moment_images(images_json)
     return {"deleted": "post", "id": post_id}
 
 

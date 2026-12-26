@@ -45,3 +45,6 @@ seeds/moments_seeds_used.json
 temp/
 server/*.db-shm
 server/*.db-wal
+
+# 朋友圈日常生成图（不进 git）
+web/assets/moments/

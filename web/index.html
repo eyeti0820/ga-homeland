@@ -1,11 +1,127 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="0;url=moments.html">
-<title>便签墙暂停营业</title>
-<style>body{font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color:#888;background:#f7f5f0}</style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>家园</title>
+<link rel="stylesheet" href="index.css?v=1">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 </head>
-<body>便签墙暂停营业中，正在带你去朋友圈……</body>
+<body>
+<div class="h-page">
+  <header class="h-cover">
+    <div class="h-topbar">
+      <span class="h-topbar-spacer" aria-hidden="true"></span>
+      <h1 class="h-title">家园</h1>
+      <span class="h-topbar-spacer" aria-hidden="true"></span>
+    </div>
+    <p class="h-cover-sub">欢迎回家</p>
+  </header>
+
+  <main class="h-main">
+    <p class="h-section">家园模块</p>
+    <nav class="h-grid" aria-label="家园模块">
+      <a class="h-card" href="moments.html">
+        <span class="h-ico h-ico--moments" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 8.6A2.6 2.6 0 0 1 6.6 6h1l1.1-1.8h6.6L16.4 6h1A2.6 2.6 0 0 1 20 8.6v7.8A2.6 2.6 0 0 1 17.4 19H6.6A2.6 2.6 0 0 1 4 16.4z"/>
+            <circle cx="12" cy="12.4" r="3.1"/>
+          </svg>
+        </span>
+        <span class="h-card-body">
+          <span class="h-card-name">朋友圈</span>
+          <span class="h-card-sub">大家的近况</span>
+        </span>
+        <span class="h-arrow" aria-hidden="true">›</span>
+      </a>
+
+      <a class="h-card" href="stories.html">
+        <span class="h-ico h-ico--stories" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 6.6C10.2 5.3 7.8 4.8 5 5.1v11.4c2.8-.3 5.2.2 7 1.5 1.8-1.3 4.2-1.8 7-1.5V5.1c-2.8-.3-5.2.2-7 1.5z"/>
+            <path d="M12 6.6v11.4"/>
+          </svg>
+        </span>
+        <span class="h-card-body">
+          <span class="h-card-name">我们的故事</span>
+          <span class="h-card-sub">接力写的 IF 小说</span>
+        </span>
+        <span class="h-arrow" aria-hidden="true">›</span>
+      </a>
+
+      <a class="h-card" href="forum.html">
+        <span class="h-ico h-ico--forum" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 5.5h12A2.5 2.5 0 0 1 20.5 8v7.5a2.5 2.5 0 0 1-2.5 2.5h-7.8L5.5 21v-3H6a2.5 2.5 0 0 1-2.5-2.5V8A2.5 2.5 0 0 1 6 5.5z"/>
+            <circle cx="8" cy="11.4" r=".9" fill="currentColor" stroke="none"/>
+            <circle cx="12" cy="11.4" r=".9" fill="currentColor" stroke="none"/>
+            <circle cx="16" cy="11.4" r=".9" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        <span class="h-card-body">
+          <span class="h-card-name">本地论坛</span>
+          <span class="h-card-sub">临空市 · 一城六板</span>
+        </span>
+        <span class="h-arrow" aria-hidden="true">›</span>
+      </a>
+
+      <button class="h-card h-card--paused" type="button" id="paused-card" aria-haspopup="dialog">
+        <span class="h-ico h-ico--paused" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 3.5h9L19.5 8v11A1.5 1.5 0 0 1 18 20.5H6A1.5 1.5 0 0 1 4.5 19V5A1.5 1.5 0 0 1 6 3.5z"/>
+            <path d="M15 3.5V8h4.5"/>
+            <path d="M8 12h6M8 15.5h4"/>
+          </svg>
+        </span>
+        <span class="h-card-body">
+          <span class="h-card-head">
+            <span class="h-card-name">便签墙 / 日记</span>
+            <span class="h-badge">暂停营业</span>
+          </span>
+          <span class="h-card-sub">2026-09 暂停，数据保留可逆</span>
+        </span>
+      </button>
+    </nav>
+    <p class="h-foot">家园 · 本地小站</p>
+  </main>
+</div>
+
+<div class="h-modal" id="paused-modal" hidden role="dialog" aria-modal="true" aria-labelledby="paused-modal-title">
+  <div class="h-dialog" role="document">
+    <h2 class="h-dialog-title" id="paused-modal-title">暂停营业</h2>
+    <p class="h-dialog-text">便签墙 / 日记已于 2026-09 暂停，数据保留可逆。</p>
+    <button class="h-dialog-btn" type="button" id="paused-close">知道了</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var modal = document.getElementById("paused-modal");
+  var openBtn = document.getElementById("paused-card");
+  var closeBtn = document.getElementById("paused-close");
+  if (!modal || !openBtn || !closeBtn) return;
+
+  function open() {
+    modal.hidden = false;
+    closeBtn.focus();
+  }
+  function close() {
+    modal.hidden = true;
+    openBtn.focus();
+  }
+
+  openBtn.addEventListener("click", open);
+  closeBtn.addEventListener("click", close);
+  modal.addEventListener("click", function (e) {
+    if (e.target === modal) close();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !modal.hidden) close();
+  });
+})();
+</script>
+</body>
 </html>

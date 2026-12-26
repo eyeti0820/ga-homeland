@@ -118,6 +118,10 @@ MEDIA_HINTS = {c: (
     f" tts/img 命令时, 必须在命令末尾追加 --char={c} "
     f"(即 ... frontends/char_media.py tts \"要说的话\" --char={c}), "
     f"否则音色和生成日志会错记到夏以昼名下。不要用 wximg/wxvoice(那是微信角色专用命令)。"
+    f"[发图硬规矩·1215祁煜案] 发图=发起 code_run 工具调用(像函数调用那样发起, 工具入参里传命令): "
+    f"script=完整bash命令, type=\"bash\", timeout=330。工具真执行后stdout输出一行[FILE:绝对路径], "
+    f"把这行原样放进最终回复(单独一行)主人才收到图。严禁: ①把命令代码或画面描述当聊天文字发给主人; "
+    f"②在正文里手写<code_run>标签或```bash围栏冒充已调用(框架不解析正文里的标签); ③凭空编造[FILE:路径]。"
     + ("" if c in _CLONE_CHARS else
        f" 另外你({CHAR_NAMES[c]})没有克隆音色档案, tts 会报错, 请直接用文字表达。"))
     for c in CHARS}
@@ -809,17 +813,23 @@ async def _handle_fake_file_tags(char, raw, svc, agent, user_seq, mnote, t0):
     """假图检测+同job补发; 返回追加给ingest的媒体注记(无假标签/已有真媒体时返回'')"""
     miss = _missing_file_tags(raw)
     if not miss:
-        # 审计P2-3: 旧真路径复读只告警(保住"再发一次"的重发体验), 不按假图处理
-        try:
-            stale = [f for f in _extract_files(raw)
-                     if f.strip() and "\x00" not in f and os.path.isabs(f.strip())
-                     and os.path.exists(f.strip()) and os.path.getmtime(f.strip()) < t0]
-            if stale and not mnote.strip():
-                print(f"[chatapp] ⚠️{char}: 回复引用旧文件标签(可能复读历史): "
-                      f"{os.path.basename(stale[0])}", flush=True)
-        except Exception:
-            pass
-        return ""
+        # 1215命令裸奔(祁煜案): 正文出现char_media命令却零FILE标签零真媒体=code_run以文本形式漏出
+        if (not mnote.strip() and "char_media.py" in raw
+                and ("<code_run" in raw or "```" in raw)):
+            print(f"[chatapp] ⚠️{char}: 命令裸奔——回复把生图命令当正文发出(未真正执行) → 纠正补发", flush=True)
+            miss = ["<命令未执行>"]   # 伪装成假标签, 转入下方统一补发流程
+        else:
+            # 审计P2-3: 旧真路径复读只告警(保住"再发一次"的重发体验), 不按假图处理
+            try:
+                stale = [f for f in _extract_files(raw)
+                         if f.strip() and "\x00" not in f and os.path.isabs(f.strip())
+                         and os.path.exists(f.strip()) and os.path.getmtime(f.strip()) < t0]
+                if stale and not mnote.strip():
+                    print(f"[chatapp] ⚠️{char}: 回复引用旧文件标签(可能复读历史): "
+                          f"{os.path.basename(stale[0])}", flush=True)
+            except Exception:
+                pass
+            return ""
     if mnote.strip():   # 本轮已有真媒体发出, 假标签属多余幻觉, 不惊动对话
         return ""
     print(f"[chatapp] ⚠️{char}: 假图检测——回复含{len(miss)}个不存在的文件标签"
@@ -831,8 +841,11 @@ async def _handle_fake_file_tags(char, raw, svc, agent, user_seq, mnote, t0):
         return ""
     _FAKE_MAKEUP_DONE.add(user_seq)
     _FAKE_MAKEUP_CNT[char] = _FAKE_MAKEUP_CNT.get(char, 0) + 1
-    hint = ("[系统内部触发·图片补发] 你刚才回复里写的文件标签指向不存在的文件——你没有真正调用工具, "
-            "主人没有收到图片。现在立刻补发: 用code_run(type=bash)真正执行:\n"
+    cause = ("你把生图命令代码当聊天正文直接发给了主人(正文里的<code_run>标签/```围栏不会被执行)"
+             if miss == ["<命令未执行>"] else
+             "你刚才回复里写的文件标签指向不存在的文件——你没有真正调用工具")
+    hint = (f"[系统内部触发·图片补发] {cause}, 主人没有收到图片。现在立刻补发: "
+            "发起 code_run 工具调用(函数调用, 不是在正文写标签), 入参 script=下面整条命令, type=\"bash\", timeout=330:\n"
             f"{_CM_PY} img \"图片内容描述(中文)\" --char={char}\n"
             "命令成功会输出一行[FILE:绝对路径], 把这行原样放进你的回复(单独一行)。"
             "回复=一句自然的话(如'刚才没发出去, 再看一次')+那行标签; 不要提系统和本指令。"
@@ -921,10 +934,13 @@ async def _process_job(job):
     task_text = (f"{mem}\n\n---\n[以上为记忆回响, 以下是用户本轮消息]\n{user_text}" if mem
                  else user_text)
     if _FAKE_PENDING.pop(char, None):   # 1103-B: 上轮假图未补救 → 任务头注入发图教学
-        task_text = ("[系统提醒·发图方法] 上一轮你写了[FILE:...]标签但该文件不存在(你没有真正调用生图工具), "
-                     "主人根本没收到图。发图唯一正确做法: 用code_run(type=bash)执行\n"
+        task_text = ("[系统提醒·发图方法] 上一轮发图失败(写了不存在的[FILE:...]标签, 或把命令代码当聊天正文发出), "
+                     "说明生图工具没有真正执行, 主人根本没收到图。发图唯一正确做法: "
+                     "发起 code_run 工具调用(函数调用方式, 正文里的标签/围栏不会被执行), "
+                     "入参 script=完整命令, type=\"bash\", timeout=330, 执行:\n"
                      f"{_CM_PY} img \"描述\" --char={char}\n"
-                     "成功后把工具输出的[FILE:绝对路径]整行原样放进回复。禁止凭空编写文件路径。"
+                     "成功后把工具输出的[FILE:绝对路径]整行原样放进回复。禁止凭空编写文件路径, "
+                     "禁止把命令或画面描述当聊天文字直接发给主人。"
                      "本条是系统提醒, 不进对话, 不要向主人提及。\n\n---\n" + task_text)
 
     # M3识图(1029升级): 默认原生直读——图文件直接交agent(agentmain白名单模型自己看图, 免GLM往返);

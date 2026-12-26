@@ -22,7 +22,10 @@ router = APIRouter(prefix="/api", tags=["stories"])
 CHAPTER_MAX = 20000   # 正文章节（含主人插入）
 NOTE_MAX = 2000       # 主人纸条/吐槽
 TITLE_MAX = 60
-IDENTITY_MAX = 4000   # 背景 / user 故事身份
+IDENTITY_MAX = 4000   # user 故事身份
+# 1221: 背景预设定金单列——主人的长篇预设(世界观+人设+规则)超 4000 曾被 422 拒之门外。
+# 20000 字预算实测: 最坏提示词全装配 ~45K 字 ≈ 30-45K tokens, 64K 上下文仍有余量(输出另占 4K)。
+BACKGROUND_MAX = 20000  # 故事背景/世界观预设
 KINDS = ("chapter", "master_note", "master_seg")
 SLUGS = ("xiazhou", "shenxinghui", "qinche", "lishen", "qiyu")  # 与 ops 层 CHAR_NAME 一致
 
@@ -96,7 +99,7 @@ def _story_out(conn, row) -> dict:
 
 class StoryIn(BaseModel):
     title: str = Field(min_length=1, max_length=TITLE_MAX)
-    background: str = Field(default="", max_length=IDENTITY_MAX)
+    background: str = Field(default="", max_length=BACKGROUND_MAX)
     user_identity: str = Field(default="", max_length=IDENTITY_MAX)
     cast_json: str = "[]"            # JSON 数组字符串（前端直传 JSON.stringify）
     style_json: str = "{}"
@@ -105,7 +108,7 @@ class StoryIn(BaseModel):
 
 class StoryPatch(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=TITLE_MAX)
-    background: Optional[str] = Field(default=None, max_length=IDENTITY_MAX)
+    background: Optional[str] = Field(default=None, max_length=BACKGROUND_MAX)
     user_identity: Optional[str] = Field(default=None, max_length=IDENTITY_MAX)
     cast_json: Optional[str] = None
     style_json: Optional[str] = None

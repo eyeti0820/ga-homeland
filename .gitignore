@@ -48,3 +48,8 @@ server/*.db-wal
 
 # 朋友圈日常生成图（不进 git）
 web/assets/moments/
+
+# 1226: DSH过程工作区/云端论坛配置(疑含密钥)/T7记忆宫殿素材——不入库
+_dsh_work/
+config/
+记忆宫殿素材/

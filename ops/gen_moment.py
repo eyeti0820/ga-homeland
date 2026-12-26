@@ -463,20 +463,33 @@ def run_interact(args, llmcore, char_config, persona):
     return 0
 
 
+def pick_cross_target(posts, aid):
+    """挑互评目标(1226补丁): 滤掉自己的圈和NPC(6)的圈后, 优先"未评过"的;
+    前5条全评过时扩大到全部候选; 全部评过返回(None, 原因)。
+    旧行为是 random.choice(cands[:5]) 抽中已评圈就空手跳过, 导致新圈常等不到互评。"""
+    cands = [p for p in posts if p.get("actor_id") != aid and p.get("actor_id") != 6]
+    if not cands:
+        return None, "没有别人的圈可看"
+    is_fresh = lambda p: not any(c.get("actor_id") == aid for c in (p.get("comments") or []))
+    fresh = [p for p in cands[:5] if is_fresh(p)] or [p for p in cands if is_fresh(p)]
+    if not fresh:
+        return None, f"最近{len(cands)}条别人的圈都已评过"
+    return random.choice(fresh), None
+
+
 def run_cross(args, llmcore, char_config, persona):
     """看别人的最新圈，决定是否互评。"""
     base, aid = args.api, args.actor_id
     posts = api(base, "GET", "/api/posts?limit=10")
     posts = posts.get("posts") if isinstance(posts, dict) else posts
-    cands = [p for p in posts if p["actor_id"] != aid and p["actor_id"] != 6]
-    if not cands:
-        print("[skip] 没有别人的圈可看"); return 0
-    target = random.choice(cands[:5])
+    target, why = pick_cross_target(posts, aid)
+    if target is None:
+        print(f"[skip] {why}"); return 0
     other = next((k for k, v in CHAR_NAME.items() if v == target.get("author_name")), None)
     if other is None:
         print("[skip] 对方不在五角色名单"); return 0
     already = any(c.get("actor_id") == aid for c in target.get("comments", []))
-    if already:
+    if already:  # 保险(pick_cross_target已滤, 防comments结构异常)
         print(f"[skip] 已评过 {target['id']}"); return 0
     full = open(os.path.join(ROOT, "prompts", "moment_interact.md"), encoding="utf-8").read()
     cross = full[full.find("## 角色互评"):] if "## 角色互评" in full else full

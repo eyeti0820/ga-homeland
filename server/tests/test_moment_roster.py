@@ -133,3 +133,50 @@ def test_roster_ignores_non_free_modes(monkeypatch, capsys, fake_today_20261226,
     assert "[roster]" not in capsys.readouterr().out
     expected = "interact" if "--interact" in extra else ("cross" if "--cross" in extra else "post")
     assert called == {"mode": expected}
+
+
+# ── 1226补丁: pick_cross_target 互评候选"优先未评过" ──
+
+def _p(pid, actor, commenters):
+    return {"id": pid, "actor_id": actor, "content": f"c{pid}",
+            "comments": [{"actor_id": c} for c in commenters]}
+
+
+def test_pick_prefers_fresh_in_top5():
+    # top5里只有帖1未被秦彻(5)评过 → 必选帖1(旧行为可能抽中已评的2-5然后空手跳过)
+    posts = [_p(1, 1, [6]), _p(2, 1, [5]), _p(3, 1, [5]), _p(4, 1, [5]), _p(5, 1, [5])]
+    t, why = gen_moment.pick_cross_target(posts, 5)
+    assert t is not None and t["id"] == 1, f"got {t} {why}"
+
+
+def test_pick_falls_back_beyond_top5():
+    # 前5条全评过 → 扩大到第6条未评的
+    posts = [_p(i, 1, [5]) for i in range(1, 6)] + [_p(6, 2, [])]
+    t, _ = gen_moment.pick_cross_target(posts, 5)
+    assert t is not None and t["id"] == 6
+
+
+def test_pick_all_commented_skips():
+    posts = [_p(i, 1, [5]) for i in range(1, 11)]
+    t, why = gen_moment.pick_cross_target(posts, 5)
+    assert t is None and "已评" in why
+
+
+def test_pick_excludes_self_and_npc():
+    # 自己(5)和NPC(6)的圈不进候选
+    posts = [_p(1, 5, []), _p(2, 6, []), _p(3, 1, [])]
+    t, _ = gen_moment.pick_cross_target(posts, 5)
+    assert t is not None and t["id"] == 3
+
+
+def test_pick_no_candidates():
+    posts = [_p(1, 5, []), _p(2, 6, [])]
+    t, why = gen_moment.pick_cross_target(posts, 5)
+    assert t is None and "没有别人的圈" in why
+
+
+def test_pick_comments_none_robust():
+    # comments字段为None不炸
+    posts = [{"id": 1, "actor_id": 1, "content": "x", "comments": None}]
+    t, _ = gen_moment.pick_cross_target(posts, 5)
+    assert t is not None and t["id"] == 1

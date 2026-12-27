@@ -53,3 +53,7 @@ web/assets/moments/
 _dsh_work/
 config/
 记忆宫殿素材/
+
+# 1227 dream_bridge 运行时状态/日志
+ops/_dream_bridge_state.json
+ops/dream_bridge.log

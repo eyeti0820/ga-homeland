@@ -16,6 +16,7 @@
 文件位置事由: GADIR非git仓, 真文件放家园repo Chat/入库; GA运行时经GA_RUNTIME_DIR引用。
 """
 import asyncio, datetime, json, os, queue as Q, re, shutil, sqlite3, subprocess, sys, threading, time, uuid
+import urllib.request
 from contextlib import contextmanager
 
 # ---------------- 自举(照apiapp L20-35; 必须在import agentmain之前) ----------------
@@ -50,6 +51,19 @@ _PROACTIVE_KEY = "proactive"   # meta表键: {char: last_proactive_ts}
 CHARS = ["xiazhou", "shenxinghui", "lishen", "qiyu", "qinche"]
 CHAR_NAMES = {"xiazhou": "夏以昼", "shenxinghui": "沈星回", "lishen": "黎深",
               "qiyu": "祁煜", "qinche": "秦彻"}
+PROACTIVE_DUTY_FILE = os.path.join(GA_ROOT, "temp", "wx_poll_char.txt")   # 1227: 与群聊换防同一份值班文件
+
+
+def _proactive_duty_chars():
+    """1227: 主动消息触发/派发时现读值班文件; 读取失败或非法键 fail-open 回退 PROACTIVE_CHARS"""
+    try:
+        duty = open(PROACTIVE_DUTY_FILE, encoding="utf-8").read().strip()
+        if duty in CHARS:
+            return [duty]
+        raise ValueError(f"invalid duty key: {duty!r}")
+    except Exception as e:
+        print(f"[chatapp] proactive duty read failed, fallback to {PROACTIVE_CHARS}: {e}", flush=True)
+        return PROACTIVE_CHARS
 
 DB_PATH = os.path.join(CHAT_ROOT, "chat.db")
 WEB_DIR = os.path.join(CHAT_ROOT, "web")
@@ -1225,10 +1239,301 @@ def _chat_dna_slice(char):
             + " · 消息长短自由·有话则长无话则短·偶尔连发两三条")
 
 
+# ---------------- 1227: 四方消息互通·旁路情报(只拼当轮prompt, 不入记忆) ----------------
+# 三源各自独立 try/except fail-open；_state_line 每轮末尾拼一行，用完即弃，绝不写任何记忆存储。
+_SIDE_INTEL_APP_URL = "http://127.0.0.1:8795/api/state/summary"
+_SIDE_INTEL_APP_CONFIG = "/Users/potato/土小豆/系统代码/DreamLanding/server/config.json"
+_SIDE_INTEL_WEFLOW_URL = "http://127.0.0.1:5031/api/v1/messages?talker=45267340890@chatroom&limit=50&order=desc"
+_SIDE_INTEL_WEFLOW_TOKEN = "/Users/potato/Library/Application Support/GenericAgent/runtime/app/temp/weflow_api_token.txt"
+_SIDE_INTEL_MOMENTS_DIR = "/Users/potato/土小豆/系统代码/GA家园系统/web/assets/moments"
+# 1227 fix(audit2): 朋友圈正文真实存于 homestead.db posts表(目录JSON恒空), _side_intel_moment_line 优先读库
+_SIDE_INTEL_MOMENTS_DB = "/Users/potato/土小豆/系统代码/GA家园系统/server/homestead.db"
+_SIDE_INTEL_GROUP_KEEP = 8
+_SIDE_INTEL_GROUP_TTL = 600
+_SIDE_INTEL_GROUP_CACHE = {"ts": 0.0, "msgs": []}   # 群聊最近消息缓存(10分钟)
+_SIDE_INTEL_GROUP_LOCK = threading.Lock()
+_SIDE_INTEL_POSE_NAMES = {"nap": "小人在睡觉", "snack": "小人在吃零食",
+                          "parcel_wait": "小人抱着快递等你", "busy": "小人在忙",
+                          "waiting": "小人在乖乖等你"}
+
+
+def _side_intel_clean(s, limit=None):
+    t = re.sub(r"\s+", " ", str(s or "").replace("\u2005", " ")).strip()
+    return t[:limit] if limit is not None else t
+
+
+def _side_intel_app_line():
+    """DreamLanding App状态一行; 任何失败→'App:离线' (fail-open)。"""
+    try:
+        with open(_SIDE_INTEL_APP_CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+        tok = str(cfg.get("bearer_token") or "").strip()
+        req = urllib.request.Request(_SIDE_INTEL_APP_URL,
+                                     headers={"Authorization": f"Bearer {tok}"})
+        with urllib.request.urlopen(req, timeout=3) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        parts = []
+        pose = str(data.get("chibi_pose") or "").strip()
+        if pose:
+            parts.append(_SIDE_INTEL_POSE_NAMES.get(pose, "姿态:" + _side_intel_clean(pose, 12)))
+        note = data.get("companion_note")
+        if isinstance(note, dict):
+            note = note.get("message") or note.get("note") or note.get("content") or ""
+        note = _side_intel_clean(note, 40)
+        if note:
+            parts.append(f'纸条"{note}"')
+        try:
+            n_parcel = int(data.get("pending_parcels_count") or 0)
+        except (TypeError, ValueError):
+            n_parcel = 0
+        if n_parcel > 0:
+            parts.append(f"快递{n_parcel}件在途")
+        mood = data.get("latest_mood")
+        if isinstance(mood, dict) and mood.get("sticker"):
+            parts.append("心情:" + _side_intel_clean(mood.get("sticker"), 16))
+        sl = data.get("sleep_status")
+        if isinstance(sl, dict) and sl.get("state"):
+            st = str(sl.get("state")).strip()
+            parts.append("状态:" + ("清醒" if st == "awake" else _side_intel_clean(st, 12)))
+        if not parts:
+            return "App:在线"
+        return "App:" + ",".join(parts)
+    except Exception:
+        return "App:离线"
+
+
+def _side_intel_group_fetch():
+    """WeFlow 拉群最近消息(按时间升序, 最多8条); 模块级缓存10分钟; 失败返回[]。"""
+    now = time.time()
+    with _SIDE_INTEL_GROUP_LOCK:
+        cache = _SIDE_INTEL_GROUP_CACHE
+        try:
+            if cache.get("msgs") and now - float(cache.get("ts") or 0) < _SIDE_INTEL_GROUP_TTL:
+                return list(cache["msgs"])
+        except Exception:
+            pass
+        try:
+            tok = open(_SIDE_INTEL_WEFLOW_TOKEN, encoding="utf-8").read().strip()
+            req = urllib.request.Request(_SIDE_INTEL_WEFLOW_URL,
+                                         headers={"Authorization": f"Bearer {tok}"})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            msgs = [m for m in (data.get("messages") or []) if isinstance(m, dict)]
+            msgs.sort(key=lambda m: (float(m.get("createTime") or 0),
+                                     float(m.get("sortSeq") or 0)))
+            msgs = msgs[-_SIDE_INTEL_GROUP_KEEP:]
+            if msgs:
+                cache["ts"] = now
+                cache["msgs"] = msgs
+            return msgs
+        except Exception:
+            return []
+
+
+def _side_intel_group_text(m):
+    raw = str(m.get("content") or "").strip()
+    if not raw:
+        raw = str(m.get("rawContent") or "").strip()
+    if "\n" in raw and raw.split("\n", 1)[0].endswith(":"):
+        raw = raw.split("\n", 1)[1]   # rawContent 的 "sender:\n" 前缀
+    if raw.startswith("<?xml") or raw.startswith("<msg"):
+        tm = re.search(r"<title>([^<]{1,60})", raw)
+        raw = f"[分享:{tm.group(1)}]" if tm else "[卡片]"
+    if not raw and m.get("localType") == 3:
+        raw = "[图片]"
+    return _side_intel_clean(raw)
+
+
+def _side_intel_group_line():
+    """群聊最近8条: 发送者≤30字/条, 总计≤300字; 失败返回空串跳过。"""
+    try:
+        msgs = _side_intel_group_fetch()
+        if not msgs:
+            return ""
+        alias, items = {}, []
+        for m in msgs:
+            if m.get("isSend"):
+                name = "小墨家的"
+            else:
+                su = str(m.get("senderUsername") or "unknown")
+                if su not in alias:
+                    i = len(alias)
+                    alias[su] = "群友" + (chr(65 + i) if i < 26 else str(i + 1))
+                name = alias[su]
+            text = _side_intel_group_text(m)
+            if not text:
+                continue
+            room = max(1, 30 - len(name) - 2)   # 每条整体≤30字: 名字+引号占位
+            items.append(f'{name}"{text[:room]}"')
+        if not items:
+            return ""
+        kept = []
+        for it in items:
+            cand = ", ".join(kept + [it])
+            if len(cand) > 300:   # 总计≤300字
+                break
+            kept.append(it)
+        if not kept:
+            return ""
+        return f"群聊最近{len(kept)}条: " + ", ".join(kept)[:300]
+    except Exception:
+        return ""
+
+
+def _side_intel_moment_text(obj, depth=0):
+    """从朋友圈JSON提取正文文本(容错多种结构; 跳过图片/b64字段)。"""
+    if depth > 4:
+        return ""
+    if isinstance(obj, str):
+        return _side_intel_clean(obj)
+    if isinstance(obj, list):
+        for it in reversed(obj):
+            if isinstance(it, dict):
+                t = _side_intel_moment_text(it, depth + 1)
+                if t:
+                    return t
+        return ""
+    if isinstance(obj, dict):
+        for k in ("content", "text", "caption", "message", "body", "moment_text"):
+            v = obj.get(k)
+            if isinstance(v, str) and v.strip():
+                return _side_intel_clean(v)
+        for k in ("posts", "moments", "items", "data", "entries"):
+            v = obj.get(k)
+            if isinstance(v, (list, dict)):
+                t = _side_intel_moment_text(v, depth + 1)
+                if t:
+                    return t
+        for k, v in obj.items():
+            if k in ("images", "image", "b64", "base64", "photo", "photos", "media", "attachments"):
+                continue
+            if isinstance(v, (list, dict)):
+                t = _side_intel_moment_text(v, depth + 1)
+                if t:
+                    return t
+    return ""
+
+
+def _side_intel_day_label(date_s, mtime):
+    try:
+        d = (datetime.datetime.strptime(date_s, "%Y%m%d").date() if date_s
+             else datetime.datetime.fromtimestamp(mtime).date())
+        delta = (datetime.date.today() - d).days
+        if delta == 0:
+            return "今天"
+        if delta == 1:
+            return "昨天"
+        return f"{d.month}月{d.day}日"
+    except Exception:
+        return "最新"
+
+
+def _side_intel_moment_line(char):
+    """该角色最新1条朋友圈(≤80字): 优先读 homestead.db posts表(1227 fix·真实数据源),
+    无库/无行再回退旧目录JSON(现恒空,防御保留); 失败返回空串跳过。"""
+    try:
+        key = str(char or "").lower()
+        if not key:
+            return ""
+        # ---- ① homestead.db posts表(生产真实数据源) ----
+        name = CHAR_NAMES.get(key)
+        if name:
+            try:
+                import sqlite3 as _sq
+                con = _sq.connect("file:" + _SIDE_INTEL_MOMENTS_DB + "?mode=ro",
+                                  uri=True, timeout=2)
+                row = con.execute(
+                    "SELECT p.content, p.created_at FROM posts p"
+                    " JOIN actors a ON p.actor_id = a.id"
+                    " WHERE a.name = ? ORDER BY p.id DESC LIMIT 1",
+                    (name,)).fetchone()
+                con.close()
+                if row and str(row[0] or "").strip():
+                    text = _side_intel_clean(row[0])[:80]
+                    created = str(row[1] or "")
+                    date_s = created[:10].replace("-", "")
+                    try:
+                        mtime = datetime.datetime.strptime(
+                            created, "%Y-%m-%d %H:%M:%S").timestamp()
+                    except Exception:
+                        mtime = 0.0
+                    label = _side_intel_day_label(date_s, mtime)
+                    return f'你的朋友圈最新1条({label}): "{text}"'
+            except Exception:
+                pass
+        # ---- ② 旧目录JSON兜底 ----
+        d = _SIDE_INTEL_MOMENTS_DIR
+        cands = []
+        for fn in os.listdir(d):
+            if not fn.lower().endswith(".json") or key not in fn.lower():
+                continue
+            fp = os.path.join(d, fn)
+            if not os.path.isfile(fp):
+                continue
+            dm = re.search(r"(20\d{6})", fn)
+            date_s = dm.group(1) if dm else ""
+            im = re.search(r"_(\d+)\.[^.]+$", fn)
+            idx = int(im.group(1)) if im else 0
+            cands.append((date_s, idx, os.path.getmtime(fp), fp))
+        if not cands:
+            return ""
+        cands.sort(key=lambda x: (x[0], x[1], x[2]))
+        date_s, _idx, mtime, fp = cands[-1]
+        with open(fp, encoding="utf-8") as f:
+            obj = json.load(f)
+        text = _side_intel_moment_text(obj)[:80]   # ≤80字
+        if not text:
+            return ""
+        label = _side_intel_day_label(date_s, mtime)
+        return f'你的朋友圈最新1条({label}): "{text}"'
+    except Exception:
+        return ""
+
+
+def _side_intel_time_label(now=None):
+    now = now or time.time()
+    lt = time.localtime(now)
+    h = lt.tm_hour
+    period = ("深夜" if h < 5 else "清晨" if h < 8 else "上午" if h < 11 else
+              "中午" if h < 13 else "下午" if h < 17 else "傍晚" if h < 19 else
+              "晚上" if h < 23 else "深夜")
+    return f"{period}{lt.tm_hour:02d}:{lt.tm_min:02d}"
+
+
+def _side_intel_line(char, now=None):
+    """旁路情报一行: App/群聊/朋友圈三源独立fail-open, 不回写任何记忆。"""
+    parts = ["[旁路情报·不入记忆] " + _side_intel_time_label(now)]
+    try:
+        app_line = _side_intel_app_line()
+    except Exception:
+        app_line = "App:离线"
+    if app_line:
+        parts.append(app_line)
+    try:
+        grp_line = _side_intel_group_line()
+    except Exception:
+        grp_line = ""
+    if grp_line:
+        parts.append(grp_line)
+    try:
+        mom_line = _side_intel_moment_line(char)
+    except Exception:
+        mom_line = ""
+    if mom_line:
+        parts.append(mom_line)
+    return " | ".join(parts)
+
+
 async def _state_line(char, now=None):
     """每轮现读meta拼状态行(§3.3): trim裁不掉当前态(每轮重注), history旧行自然淘汰
     1030-TE2: 退出meet后"同步已结束"改一次性事件行——注入即翻位noted, 下轮回基础行;
     ended_at保留至下次meet自然覆盖(旧版6h窗口会重复注入, 窗口外又无过渡)"""
+    try:
+        _intel = await asyncio.to_thread(_side_intel_line, char)
+    except Exception as e:
+        print(f"[chatapp] {char}: 旁路情报组装失败(已跳过): {e}", flush=True)
+        _intel = ""
+    _intel_suffix = ("\n" + _intel) if _intel else ""
     st = _get_meet_state(char)
     now = now or time.time()
     if st.get("mode") == "meet":
@@ -1249,7 +1554,7 @@ async def _state_line(char, now=None):
         _rem = _meet_style_reminder(char)   # 1102-E2+1103-DNA: 全局提醒+per-char DNA卡(现读零重启)
         if _rem:
             parts.append(_rem)
-        return "[状态: " + " · ".join(parts) + "]"
+        return "[状态: " + " · ".join(parts) + "]" + _intel_suffix
     # chat态: 结束事件未注过→本轮注事件行并翻位noted(翻位失败不拦注入, 下轮重试)
     try:
         ended = float(st.get("ended_at") or 0)
@@ -1267,7 +1572,7 @@ async def _state_line(char, now=None):
                 "你们现在是隔屏纯文字聊天 · 切回纯对白节奏, 不要用括号写动作/心理/场景"
                 "(那是意识同步的写法), 也不要责怪她的离开(结束由她发起, 好好道别不纠缠)"
                 + ((" · " + _dna0) if _dna0 else "")
-                + " · 历史旧状态行一律作废,以本行为准]")
+                + " · 历史旧状态行一律作废,以本行为准]" + _intel_suffix)
     # 基础行只锚定模式; 完整格式规则由persona共享块(assets/personas/_meet_format.md)常驻
     base = "[状态: 隔屏聊天 · 你们不在同一空间, 通过手机联系 · 纯文字对白, 不要用括号写动作心理场景"
     if SCHEDULE:   # 切片12: 拼当前时刻+时段活动(每轮现拼, trim裁不掉; 睡着时提示被吵醒按人设反应)
@@ -1277,7 +1582,7 @@ async def _state_line(char, now=None):
     _dna = _chat_dna_slice(char)   # 1104-STEP2: 隔屏台词DNA切片(剥括号段, 见上)
     if _dna:
         base += " · " + _dna
-    return base + " · 历史旧状态行一律作废,以本行为准]"
+    return base + " · 历史旧状态行一律作废,以本行为准]" + _intel_suffix
 
 
 def _proactive_gates(char, now):
@@ -1418,7 +1723,7 @@ async def _proactive_loop():
     while True:
         try:
             now = time.time()
-            for char in PROACTIVE_CHARS:
+            for char in _proactive_duty_chars():
                 if char not in CHARS:
                     continue
                 ok, why = await asyncio.to_thread(_proactive_gates, char, now)

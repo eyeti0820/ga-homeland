@@ -1301,7 +1301,7 @@ def _side_intel_app_location(data):
 
 
 def _side_intel_app_line():
-    """DreamLanding App状态一行; 任何失败→'App:离线' (fail-open)。"""
+    """DreamLanding App状态一行(全量关键信息); 任何失败→'App:离线' (fail-open)。"""
     try:
         with open(_SIDE_INTEL_APP_CONFIG, encoding="utf-8") as f:
             cfg = json.load(f)
@@ -1311,31 +1311,91 @@ def _side_intel_app_line():
         with urllib.request.urlopen(req, timeout=3) as r:
             data = json.loads(r.read().decode("utf-8"))
         parts = []
-        loc = _side_intel_app_location(data)
-        if loc:
-            parts.append("位置" + loc)
+        # 骨干: summary_text 整段直接用; 空/缺失才回退位置提取
+        summary = data.get("summary_text")
+        summary = summary.strip() if isinstance(summary, str) else ""
+        if summary:
+            parts.append(summary)
+        else:
+            loc = _side_intel_app_location(data)
+            if loc:
+                parts.append("位置" + loc)
+        # 以下增补段各自独立守卫, 任一段失败只跳过该段
+        try:
+            sl = data.get("sleep_status")
+            if isinstance(sl, dict) and sl.get("state"):
+                st = str(sl.get("state")).strip()
+                st_txt = {"awake": "清醒", "sleep": "睡眠"}.get(st) or _side_intel_clean(st, 12)
+                hm = _side_intel_clean(sl.get("state_since_hm"), 12)
+                if hm:
+                    st_txt += f"({hm}起)"
+                parts.append("状态:" + st_txt)
+        except Exception:
+            pass
+        try:
+            todos = data.get("todos")
+            todo_parts = []
+            if isinstance(todos, list):
+                for td in todos:
+                    if not isinstance(td, dict) or td.get("done"):
+                        continue
+                    title = _side_intel_clean(td.get("title"), 16)
+                    if not title:
+                        continue
+                    due = _side_intel_clean(td.get("due_text"))
+                    todo_parts.append(f"{title}({due})" if due else title)
+                    if len(todo_parts) >= 5:
+                        break
+            if todo_parts:
+                parts.append("待办:" + "；".join(todo_parts))
+        except Exception:
+            pass
+        try:
+            try:
+                n_parcel = int(data.get("pending_parcels_count") or 0)
+            except (TypeError, ValueError):
+                n_parcel = 0
+            parcel_bits = []
+            if n_parcel > 0:
+                parcel_bits.append(f"快递:{n_parcel}件在途")
+            sp = data.get("station_pending")
+            if isinstance(sp, dict):
+                for name, cnt in sp.items():
+                    try:
+                        c = int(cnt)
+                    except (TypeError, ValueError):
+                        continue
+                    if c <= 0:
+                        continue
+                    nm = _side_intel_clean(name, 12) or "驿站"
+                    parcel_bits.append(f"{nm}×{c}待取")
+            if parcel_bits:
+                parts.append("、".join(parcel_bits))
+        except Exception:
+            pass
+        try:
+            ps = data.get("period_summary")
+            if isinstance(ps, dict):
+                pn = str(ps.get("predicted_next_start") or "").strip()
+                pm = re.search(r"(?:\d{4}-)?(\d{2})-(\d{2})", pn)
+                if pm:
+                    parts.append(f"下次生理期预计{pm.group(1)}-{pm.group(2)}")
+        except Exception:
+            pass
+        try:
+            weather = data.get("weather")
+            if isinstance(weather, dict):
+                tip = _side_intel_clean(weather.get("tip"))
+                if tip and len(tip) <= 40:
+                    parts.append("天气tip:" + tip)
+        except Exception:
+            pass
         pose = str(data.get("chibi_pose") or "").strip()
         if pose:
             parts.append(_SIDE_INTEL_POSE_NAMES.get(pose, "姿态:" + _side_intel_clean(pose, 12)))
-        note = data.get("companion_note")
-        if isinstance(note, dict):
-            note = note.get("message") or note.get("note") or note.get("content") or ""
-        note = _side_intel_clean(note, 40)
-        if note:
-            parts.append(f'纸条"{note}"')
-        try:
-            n_parcel = int(data.get("pending_parcels_count") or 0)
-        except (TypeError, ValueError):
-            n_parcel = 0
-        if n_parcel > 0:
-            parts.append(f"快递{n_parcel}件在途")
         mood = data.get("latest_mood")
         if isinstance(mood, dict) and mood.get("sticker"):
             parts.append("心情:" + _side_intel_clean(mood.get("sticker"), 16))
-        sl = data.get("sleep_status")
-        if isinstance(sl, dict) and sl.get("state"):
-            st = str(sl.get("state")).strip()
-            parts.append("状态:" + ("清醒" if st == "awake" else _side_intel_clean(st, 12)))
         if not parts:
             return "App:在线"
         return "App:" + ",".join(parts)

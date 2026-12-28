@@ -1166,7 +1166,7 @@ def _refresh_schedule_overlay(agent, char):
         print(f"[chatapp] {char}: refresh schedule overlay failed(fail-open): {e}", flush=True)
 
 
-_DNA_ON_CHARS = {"xiazhou", "qinche"}   # 1113: DNA注入灰度白名单(meet卡+chat切片共用); 1126秦彻入白(松驰嘴欠DNA卡, 回滚=本文件bak_1126_qinche)
+_DNA_ON_CHARS = {"xiazhou"}   # 1113: DNA注入灰度白名单(meet卡+chat切片共用); 1228秦彻出白(霸总A/B终判负向)维持; 1228-2曾全停→同日回滚夏以昼(1126因果审计: 无DNA期欠感0-11%天然对照, 11-20家长味=改卡矫枉过正而非DNA本身, 11-26卡为精修版; 铁证=Chat/审计_1126_隔屏DNA欠感回调.md+11-28chat.db实况); 回滚链bak_1126_qinche→bak_1228_qinche_dna_off→bak_1228_dna_all_off
 
 
 def _meet_style_reminder(char=None):

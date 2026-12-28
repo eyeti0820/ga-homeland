@@ -1262,6 +1262,44 @@ def _side_intel_clean(s, limit=None):
     return t[:limit] if limit is not None else t
 
 
+def _side_intel_app_location(data):
+    """1228 T7: 从8795 summary取主人位置文案(供App行拼入)。
+    优先结构化 signals.location.place(实测8795当前结构 city/district/poi/place_name),
+    兼容 home.line / summary_text 中的 '位置：...' 段; 取不到返回空串(不显示位置)。"""
+    try:
+        sig = (data or {}).get("signals")
+        sig = sig.get("location.place") if isinstance(sig, dict) else None
+        if isinstance(sig, dict) and sig.get("status") == "ok" and isinstance(sig.get("value"), dict):
+            pv = sig["value"]
+            loc_parts = []
+            for k in ("city", "district", "poi", "place_name"):
+                v = _side_intel_clean(pv.get(k))
+                if v and v not in loc_parts:
+                    loc_parts.append(v)
+            if loc_parts:
+                return "·".join(loc_parts)
+    except Exception:
+        pass
+    try:
+        home = (data or {}).get("home")
+        texts = [str((data or {}).get("summary_text") or ""),
+                 str(home.get("line") or "") if isinstance(home, dict) else ""]
+        for text in texts:
+            for seg in text.split("|"):
+                seg = seg.strip()
+                if not seg.startswith("位置"):
+                    continue
+                for sep in ("：", ":"):
+                    if sep in seg:
+                        val = _side_intel_clean(seg.split(sep, 1)[1])
+                        val = re.sub(r"\s*·\s*", "·", val)
+                        if val:
+                            return val
+    except Exception:
+        pass
+    return ""
+
+
 def _side_intel_app_line():
     """DreamLanding App状态一行; 任何失败→'App:离线' (fail-open)。"""
     try:
@@ -1273,6 +1311,9 @@ def _side_intel_app_line():
         with urllib.request.urlopen(req, timeout=3) as r:
             data = json.loads(r.read().decode("utf-8"))
         parts = []
+        loc = _side_intel_app_location(data)
+        if loc:
+            parts.append("位置" + loc)
         pose = str(data.get("chibi_pose") or "").strip()
         if pose:
             parts.append(_SIDE_INTEL_POSE_NAMES.get(pose, "姿态:" + _side_intel_clean(pose, 12)))

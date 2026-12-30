@@ -333,6 +333,7 @@ GROUP_REPLY_BUDGET_EXTRA = 2                # @追加预算上限
 GROUP_SERVICES = {}     # char -> CharService(群session, worldbook_key=GROUP_WORLDBOOK_KEY)
 GROUP_WATERMARKS = {}   # char -> 已消化到的群消息 seq(内存态)
 GROUP_TYPING = {}       # char -> True(当前轮进行中角色, 内存态)
+GROUP_ROUND_EPOCH = 0   # S2 W4: /new 自增, 在途旧轮在循环层检测后终止
 _GROUP_ROUND_LOCK = asyncio.Lock()   # 同一时刻仅允许一个群轮(非阻塞 trylock)
 
 GROUP_TRIGGER_NORMAL = ("[群聊轮次] 以上是家园群聊新消息。你是{name}，正在群里。请以你的口吻发一条群聊消息（80字内），"
@@ -542,7 +543,7 @@ def _group_pick_speakers(trigger, now=None):
     return speakers
 
 
-async def _group_gen_one(char, kind, starter, user_text, trigger_summary):
+async def _group_gen_one(char, kind, starter, user_text, trigger_summary, round_epoch=None):
     """S1 D-2: 单个群角色生成(照_proactive_once管线, 不走jobs表); 失败raise由编排器跳过"""
     svc = _svc_group(char)
     agent = await asyncio.to_thread(svc.get_agent)
@@ -613,6 +614,10 @@ async def _group_gen_one(char, kind, starter, user_text, trigger_summary):
     final = build_done_text(_s6).strip() if _s6.strip() else ""
     if not final:
         raise RuntimeError("产出为空")
+    if round_epoch is not None and GROUP_ROUND_EPOCH != round_epoch:
+        # S2-W4fix(漏窗A): 生成期间发生/new, 迟到产物丢弃(不入库/不写水位/不ingest)
+        print(f"[chatapp] group: epoch changed, discard late output {char}", flush=True)
+        return None, 0
     seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "assistant", "text", final,
                                   None, {"mode": "group", "speaker": char})
     GROUP_WATERMARKS[char] = seq
@@ -623,8 +628,10 @@ async def _group_gen_one(char, kind, starter, user_text, trigger_summary):
     return final, seq
 
 
-async def _group_round_run(trigger):
+async def _group_round_run(trigger, epoch=None):
     kind = str(trigger.get("kind") or "user")
+    if epoch is None:
+        epoch = GROUP_ROUND_EPOCH
     try:
         user_seq = int(trigger.get("user_seq") or 0)
     except Exception:
@@ -652,17 +659,25 @@ async def _group_round_run(trigger):
     appended = 0
     idx = 0
     while idx < len(queue):
+        if GROUP_ROUND_EPOCH != epoch:
+            print("[chatapp] group: epoch changed, abort round", flush=True)
+            GROUP_TYPING.clear()
+            break
         char = queue[idx]
         idx += 1
         if char in attempted:
             continue
         attempted.add(char)
         try:
-            final, _seq = await _group_gen_one(char, kind, starter, user_text, trigger_summary)
+            final, _seq = await _group_gen_one(char, kind, starter, user_text, trigger_summary,
+                                               round_epoch=epoch)
         except Exception as e:
             print(f"[chatapp] group: {char}: skipped ({e})", flush=True)
             GROUP_TYPING.pop(char, None)
             continue
+        if final is None:   # S2-W4fix(漏窗A): 迟到产物已丢弃, epoch已换 -> 整轮终止
+            GROUP_TYPING.pop(char, None)
+            break
         GROUP_TYPING.pop(char, None)
         done_speakers.append(char)
         try:   # @只轮内追加: 未发言且醒着, 预算≤GROUP_REPLY_BUDGET_EXTRA; 绝不开新轮
@@ -705,7 +720,12 @@ async def _group_round(trigger):
         return False
     await _GROUP_ROUND_LOCK.acquire()
     try:
-        return await _group_round_run(trigger)
+        epoch = GROUP_ROUND_EPOCH
+        hint = trigger.get("epoch_hint")   # S2-W4fix(漏窗B): 触发快照与开跑之间发生/new则整轮放弃
+        if hint is not None and int(hint) != epoch:
+            print(f"[chatapp] group: epoch changed before start (hint={hint} now={epoch}), drop round", flush=True)
+            return False
+        return await _group_round_run(trigger, epoch=epoch)
     except Exception as e:
         print(f"[chatapp] group: round error: {e}", flush=True)
         return False
@@ -744,6 +764,8 @@ async def _group_idle_loop():
 
 async def _group_new():
     """S1 G: 群版/new: 五角色群agent记忆重置+水位归零(下轮重放热身)+灰行插入"""
+    global GROUP_ROUND_EPOCH
+    GROUP_ROUND_EPOCH += 1
     ts = time.time()
     for c in CHARS:
         try:
@@ -2652,13 +2674,19 @@ async def post_msg(request: Request):
         if text.lower() == "/new":
             seq, ts = await _group_new()
             return JSONResponse({"ok": True, "is_new": True, "seq": seq, "ts": ts}, status_code=200)
-        mentions = _parse_group_mentions(text)
-        if _GROUP_AT_ALL_RE.search(text):   # @all=全员醒着者入选
-            mentions = [c for c in mentions if not _is_asleep(c)]
+        at_all = bool(_GROUP_AT_ALL_RE.search(text))
+        # S2-W1fix: 先剥掉@all再解析显式@(睡着者保留走迷糊), 再并入醒着全员(去重) —— 防纯@all拉起睡着者
+        mentions = _parse_group_mentions(_GROUP_AT_ALL_RE.sub(" ", text) if at_all else text)
+        if at_all:
+            for c in CHARS:
+                if not _is_asleep(c) and c not in mentions:
+                    mentions.append(c)
         seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "user", "text", text,
                                       None, {"mode": "group", "speaker": "小墨"})
         ts = time.time()
-        asyncio.create_task(_group_round({"kind": "user", "user_seq": seq, "mentions": mentions}))
+        # S2-W4fix(漏窗B): 创建时快照epoch, 锁内校验期间/new则整轮放弃
+        asyncio.create_task(_group_round({"kind": "user", "user_seq": seq, "mentions": mentions,
+                                          "epoch_hint": GROUP_ROUND_EPOCH}))
         return JSONResponse({"seq": seq, "ts": ts}, status_code=202)
     image_seqs = body.get("image_seqs")
     if image_seqs is None:
@@ -2780,6 +2808,9 @@ def poll(char_id: str = "", since: int = 0, full: int = 0):
             if isinstance(m, dict) and m.get("error"):
                 errs.append({"seq": r["seq"],
                              "error": m["error"] if isinstance(m["error"], str) else ""})
+    if char_id == GROUP_CHAR_ID:   # S2 W6: 群轮进行中特性以 GROUP_TYPING 为准
+        return {"msgs": [_msg_dict(r) for r in rows], "typing": bool(GROUP_TYPING),
+                "err_seqs": errs}
     return {"msgs": [_msg_dict(r) for r in rows], "typing": _is_typing(char_id),
             "err_seqs": errs}   # 审计P0-1: 实时会话失败红!pill同步源
 

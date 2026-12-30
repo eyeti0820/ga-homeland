@@ -2889,7 +2889,7 @@ def _bg_current(char):
 
 def _bg_all():
     """切片5: 五角色背景 {char_id: {mode, value}}"""
-    return {c: _bg_current(c) for c in CHARS}
+    return {c: _bg_current(c) for c in CHARS + ["group"]}   # S3.1: 含群聊桶
 
 
 def _bg_referenced():
@@ -3061,7 +3061,7 @@ async def bg_set(request: Request):
     except Exception:
         return _err(400, "请求体须为multipart/form-data")
     char = str(form.get("char_id") or "").strip()
-    if char not in CHARS:   # 切片5: 背景按角色分桶
+    if char not in CHARS and char != "group":   # S3.1: 群聊背景桶
         return _err(400, "char_id须为: " + "/".join(CHARS))
     mode = str(form.get("mode") or "").strip()
     if mode not in ("none", "image"):   # 切片5R: 纯色已退役

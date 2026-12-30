@@ -269,6 +269,143 @@ html.keyboard-open #inputBar{padding-bottom:8px}
 .m-empty{display:flex;flex-direction:column;align-items:center;gap:16px;padding:38px 0 22px}
 .m-empty img{width:min(58vw,250px);height:auto;transform:rotate(-1.6deg);border-radius:8px;
   box-shadow:0 3px 10px rgba(0,0,0,.15),0 1px 3px rgba(0,0,0,.10)}
+/* ---------- S3.1: 群聊屏 (DL MeetView 见面风: 米白画布/彩铅气泡/磨玻璃 chrome/薄荷绿点缀) ---------- */
+/* DL MeetCast light tone 色卡 → CSS 变量 (surface/highlight/deep/ink; 高亮/深部透明度近似彩铅笔触) */
+.g-tone-user{--g-surface:#EADBC7;--g-hl:#F7EADB;--g-deep:#DCC5A8;--g-ink:#3B2F22;--g-ink70:rgba(59,47,34,.72);--g-hl-a:rgba(247,234,219,.56);--g-deep-a:rgba(220,197,168,.36)}
+.g-tone-xiazhou{--g-surface:#F5C79A;--g-hl:#FFE3C4;--g-deep:#E0A66C;--g-ink:#4A2E14;--g-ink70:rgba(74,46,20,.72);--g-hl-a:rgba(255,227,196,.62);--g-deep-a:rgba(224,166,108,.34)}
+.g-tone-shenxinghui{--g-surface:#D9C6EE;--g-hl:#E8DBF5;--g-deep:#BFA8E0;--g-ink:#3D3350;--g-ink70:rgba(61,51,80,.72);--g-hl-a:rgba(232,219,245,.62);--g-deep-a:rgba(191,168,224,.36)}
+.g-tone-lishen{--g-surface:#BDD5EC;--g-hl:#D6E4F2;--g-deep:#A3C1E0;--g-ink:#2E3A48;--g-ink70:rgba(46,58,72,.72);--g-hl-a:rgba(214,228,242,.62);--g-deep-a:rgba(163,193,224,.36)}
+.g-tone-qiyu{--g-surface:#F9D2CE;--g-hl:#FCE4E0;--g-deep:#EEB5B0;--g-ink:#4B2B28;--g-ink70:rgba(75,43,40,.72);--g-hl-a:rgba(252,228,224,.62);--g-deep-a:rgba(238,181,176,.36)}
+.g-tone-qinche{--g-surface:#E5A5A5;--g-hl:#F1BCBC;--g-deep:#D68680;--g-ink:#4B1B1A;--g-ink70:rgba(75,27,26,.72);--g-hl-a:rgba(241,188,188,.60);--g-deep-a:rgba(214,134,128,.34)}
+.g-tone-fallback{--g-surface:#E7DFD2;--g-hl:#F7F2E8;--g-deep:#CBBFA9;--g-ink:#3B3429;--g-ink70:rgba(59,52,41,.72);--g-hl-a:rgba(247,242,232,.60);--g-deep-a:rgba(203,191,169,.36)}
+#groupScreen{display:none;flex-direction:column;height:100%;min-height:0;color:#25221F;
+  background-color:#F7F2E8;
+  background-image:radial-gradient(120% 80% at 100% 0%,rgba(216,237,224,.42),rgba(216,237,224,0) 56%),
+    radial-gradient(95% 65% at 0% 100%,rgba(234,219,199,.32),rgba(234,219,199,0) 60%)}
+#groupScreen,#groupArea{min-height:0}
+#groupHeader{background:linear-gradient(180deg,rgba(255,255,255,.86),rgba(255,255,255,.72));padding:10px 10px 9px;display:flex;align-items:center;gap:6px;flex:none;position:relative;
+  border-bottom:1px solid rgba(94,124,106,.20);padding-top:calc(10px + env(safe-area-inset-top));
+  -webkit-backdrop-filter:blur(18px) saturate(1.05);backdrop-filter:blur(18px) saturate(1.05);
+  box-shadow:0 2px 10px rgba(37,34,31,.06),inset 0 1px 0 rgba(255,255,255,.55)}
+#groupBackBtn{flex:none;width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-size:24px;line-height:1;color:#25221F;cursor:pointer;user-select:none;
+  background:rgba(255,255,255,.82);border:1px solid rgba(94,124,106,.22);
+  box-shadow:0 2px 4px rgba(37,34,31,.10),inset 0 1px 0 rgba(255,255,255,.6)}
+#groupBackBtn:active{transform:scale(.94)}
+#groupHeaderAvatar{width:32px;height:32px;flex:none;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:9px;
+  box-shadow:0 0 0 1px rgba(94,124,106,.30),0 2px 4px rgba(37,34,31,.10)}
+#groupTitle{flex:1;min-width:0;font-size:16.5px;font-weight:600;letter-spacing:.3px;color:#25221F;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#groupNewBtn,#groupCfgBtn,#groupWbBtn{flex:none;height:34px;border:1px solid rgba(94,124,106,.26);background:rgba(255,255,255,.74);
+  color:#4A4239;line-height:1;border-radius:12px;cursor:pointer;font-family:inherit;white-space:nowrap;
+  box-shadow:0 2px 4px rgba(37,34,31,.08),inset 0 1px 0 rgba(255,255,255,.6);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);transition:transform .12s ease,background-color .15s ease}
+#groupNewBtn{padding:0 10px;font-size:12.5px}
+#groupCfgBtn,#groupWbBtn{width:34px;padding:0;font-size:16px;display:inline-flex;align-items:center;justify-content:center}
+#groupNewBtn:active,#groupCfgBtn:active,#groupWbBtn:active{transform:scale(.94);background:#D8EDE0}
+#groupTyping{display:none;align-items:center;gap:2px;flex:none;padding:5px 14px 5px 16px;font-size:12px;color:#6A6156;
+  background:rgba(255,255,255,.58);border-bottom:1px solid rgba(94,124,106,.12);line-height:1.4;
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+#groupTyping::before{content:'';width:6px;height:6px;border-radius:50%;background:#8FB8A0;margin-right:5px;flex:none}
+#groupTyping .d{animation:blink 1.2s infinite}
+#groupTyping .d:nth-child(3){animation-delay:.2s}#groupTyping .d:nth-child(4){animation-delay:.4s}
+#groupArea{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px 14px 8px;background:transparent}
+#groupArea .time-pill{margin:12px 0}
+#groupArea .time-pill span{font-size:11px;font-weight:500;color:#6A6156;background:rgba(255,255,255,.66);
+  border:1px solid rgba(94,124,106,.16);border-radius:999px;padding:3px 10px;
+  box-shadow:0 2px 5px rgba(37,34,31,.06);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+#groupScreen .g-row{display:flex;align-items:flex-start;gap:8px;margin:16px 0}
+#groupScreen .g-row.user{flex-direction:row-reverse}
+#groupScreen .g-av{flex:none;width:44px;height:44px;border-radius:14px;overflow:hidden;background:var(--g-surface,#E7DFD2);
+  box-shadow:0 0 0 1.5px var(--g-deep,#CBBFA9),0 3px 7px rgba(37,34,31,.14)}
+#groupScreen .g-av .avatar,#groupScreen .g-av .avatarImg{width:44px!important;height:44px!important;border-radius:14px!important;font-size:17px!important;line-height:1!important}
+#groupScreen .g-body{display:flex;flex-direction:column;align-items:flex-start;gap:5px;max-width:calc(100% - 58px);min-width:0}
+#groupScreen .g-row.user .g-body{align-items:flex-end}
+#groupScreen .g-name{display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:1;font-weight:600;letter-spacing:.2px;
+  color:var(--g-ink70,#4A4239);padding:4px 9px;border-radius:999px;background:rgba(255,255,255,.56);
+  border:1px solid rgba(255,255,255,.68);box-shadow:0 1px 2px rgba(37,34,31,.06);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+#groupScreen .g-name::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--g-deep,#CBBFA9);flex:none}
+#groupScreen .g-bubble{position:relative;max-width:100%;width:fit-content;padding:10px 14px;border-radius:18px;
+  font-size:15.5px;font-weight:500;line-height:1.52;letter-spacing:.01em;color:var(--g-ink,#3B2F22);
+  white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;
+  background-color:var(--g-surface,#E7DFD2);
+  background-image:
+    linear-gradient(180deg,var(--g-hl-a,rgba(247,242,232,.6)) 0%,rgba(255,255,255,0) 44%),
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'><filter id='p'><feTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.40 0'/></filter><rect width='120' height='80' filter='url(%23p)'/></svg>"),
+    repeating-linear-gradient(173deg,rgba(255,255,255,0) 0 5px,var(--g-hl-a,rgba(247,242,232,.6)) 5px 6px,rgba(255,255,255,0) 6px 12px),
+    repeating-linear-gradient(187deg,rgba(255,255,255,0) 0 7px,var(--g-deep-a,rgba(203,191,169,.36)) 7px 8px,rgba(255,255,255,0) 8px 15px),
+    radial-gradient(circle at 18% 22%,var(--g-hl-a,rgba(247,242,232,.6)) 0 1.1px,rgba(255,255,255,0) 1.6px),
+    radial-gradient(circle at 72% 68%,var(--g-deep-a,rgba(203,191,169,.36)) 0 .9px,rgba(255,255,255,0) 1.5px);
+  background-size:100% 100%,120px 80px,auto,auto,9px 8px,11px 10px;
+  background-blend-mode:normal,soft-light,normal,normal,normal,normal;
+  box-shadow:0 6px 12px rgba(37,34,31,.14),0 1px 2px rgba(37,34,31,.22),inset 0 1px 0 rgba(255,255,255,.42)}
+#groupScreen .g-sys{display:flex;justify-content:center;margin:14px 0}
+#groupScreen .g-sys span{font-size:12px;font-weight:500;color:#6A6156;background:rgba(255,255,255,.66);
+  border:1px solid rgba(94,124,106,.14);border-radius:16px;padding:6px 14px;max-width:86%;
+  white-space:pre-wrap;word-break:break-word;text-align:center;
+  box-shadow:0 3px 8px rgba(37,34,31,.08),0 1px 1px rgba(37,34,31,.06);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+#groupScreen .g-empty{text-align:center;color:#6A6156;font-size:13px;padding:40px 12px}
+#groupAtBar{display:flex;gap:8px;overflow-x:auto;white-space:nowrap;padding:8px 12px;background:rgba(255,255,255,.56);flex:none;
+  border-top:1px solid rgba(94,124,106,.16);-webkit-overflow-scrolling:touch;scrollbar-width:none;
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+#groupAtBar::-webkit-scrollbar{display:none}
+.g-at-chip{display:inline-flex;align-items:center;gap:5px;flex:none;border:1px solid rgba(94,124,106,.24);
+  background:rgba(255,255,255,.74);color:#4A4239;border-radius:999px;padding:4px 11px 4px 4px;
+  font-size:12px;line-height:1;cursor:pointer;font-family:inherit;
+  box-shadow:0 1px 2px rgba(37,34,31,.07);transition:transform .12s ease,background-color .15s ease}
+.g-at-chip:active{transform:scale(.96);background:#D8EDE0}
+.g-at-chip .avatar,.g-at-chip .avatarImg{width:20px!important;height:20px!important;border-radius:50%!important;font-size:8px!important}
+#groupInputBar{flex:none;background:rgba(255,255,255,.78);border-top:1px solid rgba(94,124,106,.18);
+  padding:8px 10px;display:flex;gap:8px;align-items:flex-end;
+  padding-bottom:calc(8px + env(safe-area-inset-bottom));
+  -webkit-backdrop-filter:blur(18px) saturate(1.05);backdrop-filter:blur(18px) saturate(1.05);
+  box-shadow:0 -2px 12px rgba(37,34,31,.06),inset 0 1px 0 rgba(255,255,255,.55)}
+#groupMsgInput{flex:1;border:1px solid rgba(94,124,106,.22);border-radius:18px;background:rgba(255,255,255,.72);
+  padding:10px 14px;font-size:15.5px;line-height:1.45;outline:none;max-height:96px;font-family:inherit;
+  white-space:pre-wrap;word-break:break-word;overflow-y:auto;min-height:1.45em;color:#25221F;
+  box-shadow:inset 0 1px 2px rgba(37,34,31,.06);transition:border-color .15s ease,box-shadow .15s ease}
+#groupMsgInput:focus{border-color:rgba(94,124,106,.5);box-shadow:0 0 0 3px rgba(205,227,214,.55),inset 0 1px 2px rgba(37,34,31,.05)}
+#groupMsgInput:empty::before{content:'说点什么…';color:#6A6156;pointer-events:none}
+#groupSendBtn{flex:none;min-height:42px;border:none;border-radius:16px;color:#274A39;font-size:15px;font-weight:600;letter-spacing:1px;
+  padding:10px 16px;cursor:pointer;font-family:inherit;
+  background:linear-gradient(180deg,#D9EEE2,#CBE2D5);
+  box-shadow:0 3px 8px rgba(37,34,31,.14),0 1px 2px rgba(37,34,31,.18),inset 0 1px 0 rgba(255,255,255,.55);
+  transition:transform .12s ease,filter .15s ease}
+#groupSendBtn:active{transform:scale(.96);filter:brightness(.98)}
+#groupSendBtn:disabled{opacity:.5}
+html.keyboard-open #groupInputBar{padding-bottom:8px}
+/* S3.1: 会话列表群卡片 / 六格拼贴(五角色+小墨) / 群角标 */
+.gcard{background:#FCFAF6}
+.gcard:active{background:#F1ECE2}
+.gcard+.char-row{border-top:1px solid #EFE8DB}
+.gcard .crow-preview.typing{color:#4C8A5A}
+.gavatar-wrap{position:relative;flex:none;display:inline-block;vertical-align:middle}
+.gavatar{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);gap:1px;border-radius:8px;
+  overflow:hidden;background:#D9CEBD;width:100%;height:100%}
+.gavatar>span{display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;background:#F7F2E8;overflow:hidden}
+.gavatar .avatar,.gavatar .avatarImg{width:100%!important;height:100%!important;border-radius:0!important;font-size:7px!important;line-height:1!important}
+.gavatar-badge{position:absolute;right:-4px;bottom:-4px;width:17px;height:17px;border-radius:50%;background:#D8EDE0;
+  border:1.5px solid #FCFAF6;color:#3E5C4B;font-size:9px;font-style:normal;font-weight:700;line-height:1;
+  display:flex;align-items:center;justify-content:center;box-shadow:0 1px 3px rgba(37,34,31,.18);pointer-events:none}
+.gdot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#43B45B;margin-right:5px;vertical-align:0;animation:gdotPulse 1.2s infinite}
+@keyframes gdotPulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1.15)}}
+/* S3.1: 群世界书(复用wbScreen容器, scope=group 时换米白/薄荷绿皮) */
+#wbScreen.wb-group{background:#F7F2E8}
+#wbScreen.wb-group .screen-header{background:linear-gradient(180deg,rgba(255,255,255,.86),rgba(255,255,255,.72));
+  border-bottom:1px solid rgba(94,124,106,.20);color:#25221F;
+  -webkit-backdrop-filter:blur(18px) saturate(1.05);backdrop-filter:blur(18px) saturate(1.05);
+  box-shadow:0 2px 10px rgba(37,34,31,.06)}
+#wbScreen.wb-group #wbText{margin:14px;border:1px solid rgba(94,124,106,.22);border-radius:18px;
+  background:rgba(255,255,255,.72);color:#25221F;
+  box-shadow:0 6px 12px rgba(37,34,31,.10),0 1px 2px rgba(37,34,31,.14),inset 0 1px 0 rgba(255,255,255,.5)}
+#wbScreen.wb-group #wbText:empty::before{content:'群聊共用的世界设定，保存后下一轮群回复生效'}
+#wbScreen.wb-group #wbBar{padding:0 14px calc(14px + env(safe-area-inset-bottom))}
+#wbScreen.wb-group #wbBar button{border-radius:16px;box-shadow:0 3px 8px rgba(37,34,31,.10),0 1px 2px rgba(37,34,31,.14)}
+#wbScreen.wb-group #wbCancel{background:rgba(255,255,255,.74);border:1px solid rgba(94,124,106,.24);color:#4A4239}
+#wbScreen.wb-group #wbSave{background:linear-gradient(180deg,#D9EEE2,#CBE2D5);color:#274A39;font-weight:600}
+@media (max-width:560px){#groupHeader{padding-left:10px;padding-right:10px}#groupArea{padding-left:12px;padding-right:12px}#groupTitle{font-size:15.5px}}
+@media (max-width:360px){#groupNewBtn{padding:0 7px;font-size:11.5px}#groupCfgBtn,#groupWbBtn{width:32px}#groupHeader{gap:5px}}
 </style>
 </head>
 <body>
@@ -319,18 +456,35 @@ html.keyboard-open #inputBar{padding-bottom:8px}
     </div>
     <input type="file" id="fileInput" accept="image/*" multiple style="display:none" onchange="onPicked(this)">
     <div id="imgOverlay" onclick="this.style.display='none'"><img id="imgBig" alt=""></div>
-    <div id="cfgScreen" onclick="if(event.target===this)closeCfg()">
-      <div id="cfgPanel">
-        <h4>会话背景 <span style="font-size:12px;color:#888;font-weight:400">按角色独立设置</span></h4>
-        <div id="bgCharRow" style="margin-bottom:6px"></div>
-        <div class="bgRow">
-          <div class="bgOpt" id="bgNone" onclick="bgMode('none')">无</div>
-          <div class="bgOpt" id="bgImgOpt" onclick="bgMode('image')">自定义图</div>
-        </div>
-        <button id="bgImgBtn" onclick="$('bgImgFile').click()">选择图片…</button>
-        <input type="file" id="bgImgFile" accept="image/*" style="display:none" onchange="bgImgPick(this)">
-        <div style="text-align:right;margin-top:12px"><button id="cfgDone" onclick="closeCfg()">完成</button></div>
+  </div>
+  <div id="groupScreen">
+    <div id="groupHeader">
+      <div id="groupBackBtn" onclick="closeGroupChat()" aria-label="返回">‹</div>
+      <div id="groupHeaderAvatar"></div>
+      <div id="groupTitle">相亲相爱一家人</div>
+      <button id="groupNewBtn" type="button" onclick="groupReset()" title="重置群聊记忆">↺ 重置</button>
+      <button id="groupWbBtn" type="button" onclick="openWb('group')" title="群世界书" aria-label="群世界书">📖</button>
+      <button id="groupCfgBtn" type="button" onclick="openCfg()" title="群聊背景" aria-label="群聊背景">⚙️</button>
+    </div>
+    <div id="groupTyping"><span id="groupTypingText"></span><span class="d">.</span><span class="d">.</span><span class="d">.</span></div>
+    <div id="groupArea"></div>
+    <div id="groupAtBar"></div>
+    <div id="groupInputBar">
+      <div id="groupMsgInput" contenteditable="plaintext-only" oninput="autoGrow(this)" onkeydown="inputKey(event)"></div>
+      <button id="groupSendBtn" type="button" onclick="groupSend()">发送</button>
+    </div>
+  </div>
+  <div id="cfgScreen" onclick="if(event.target===this)closeCfg()">
+    <div id="cfgPanel">
+      <h4>会话背景 <span style="font-size:12px;color:#888;font-weight:400">按角色/群独立设置</span></h4>
+      <div id="bgCharRow" style="margin-bottom:6px"></div>
+      <div class="bgRow">
+        <div class="bgOpt" id="bgNone" onclick="bgMode('none')">无</div>
+        <div class="bgOpt" id="bgImgOpt" onclick="bgMode('image')">自定义图</div>
       </div>
+      <button id="bgImgBtn" onclick="$('bgImgFile').click()">选择图片…</button>
+      <input type="file" id="bgImgFile" accept="image/*" style="display:none" onchange="bgImgPick(this)">
+      <div style="text-align:right;margin-top:12px"><button id="cfgDone" onclick="closeCfg()">完成</button></div>
     </div>
   </div>
 </div>
@@ -340,7 +494,7 @@ html.keyboard-open #inputBar{padding-bottom:8px}
   <button class="ctx-btn del" onclick="confirmDelMsg()">🗑 删除</button>
 </div>
 <div id="wbScreen">
-  <div class="screen-header"><span onclick="closeWb()" style="position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:26px;cursor:pointer;line-height:1">‹</span>共享世界书</div>
+  <div class="screen-header"><span onclick="closeWb()" style="position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:26px;cursor:pointer;line-height:1">‹</span><span id="wbTitle">共享世界书</span></div>
   <div id="wbText" contenteditable="plaintext-only"></div>
   <div id="wbBar"><button id="wbCancel" onclick="closeWb()">取消</button>
   <button id="wbSave" onclick="saveWb()">保存</button></div>
@@ -511,16 +665,23 @@ async function api(path,opt){
   const r=await fetch(BASE+path,o);
   if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error||('HTTP '+r.status));return r.json()}
 
-/* ---------- M2 世界书(五角色共享一份) ---------- */
-async function openWb(){
-  try{const r=await api('/api/worldbook');$('wbText').innerText=r.worldbook||''}
+/* ---------- M2 世界书(五角色共享一份) / S3.1 群世界书(scope=group, 数据隔离) ---------- */
+let wbScope='';   /* ''=私聊共享世界书; 'group'=群世界书 */
+async function openWb(scope){
+  wbScope=(scope==='group')?'group':'';
+  const ws=$('wbScreen'),t=$('wbTitle');
+  if(ws)ws.classList.toggle('wb-group',wbScope==='group');
+  if(t)t.textContent=wbScope==='group'?'群世界书':'共享世界书';
+  const q=wbScope?'?scope='+encodeURIComponent(wbScope):'';
+  try{const r=await api('/api/worldbook'+q);$('wbText').innerText=r.worldbook||''}
   catch(e){toast('世界书加载失败');return}
   $('wbScreen').style.display='flex';
 }
 function closeWb(){$('wbScreen').style.display='none'}
 async function saveWb(){
   const btn=$('wbSave');btn.disabled=true;btn.textContent='保存中…';
-  try{await api('/api/worldbook',{method:'PUT',body:JSON.stringify({worldbook:$('wbText').innerText})});
+  const q=wbScope?'?scope='+encodeURIComponent(wbScope):'';
+  try{await api('/api/worldbook'+q,{method:'PUT',body:JSON.stringify({worldbook:$('wbText').innerText})});
       toast('已保存, 下一轮回复生效');closeWb()}
   catch(e){toast('保存失败: '+e.message)}
   finally{btn.disabled=false;btn.textContent='保存'}
@@ -593,6 +754,11 @@ function renderList(){
   const kw=$('searchInput').value.trim();
   const m=readSeqMap(),el=$('charList');
   el.innerHTML='';
+  const gcard=document.createElement('div');   /* S3: digest顶部固定群聊卡片(硬编码) */
+  gcard.className='char-row gcard';gcard.id='groupCard';
+  gcard.innerHTML=groupCardInnerHtml();
+  gcard.onclick=()=>openGroupChat();
+  el.appendChild(gcard);
   digest.forEach(c=>{
     if(kw&&!c.name.includes(kw))return;
     const unread=Math.max(0,(c.last_seq||0)-(m[c.id]||0));
@@ -608,13 +774,14 @@ function renderList(){
   });
 }
 async function refreshDigest(){
+  const gm=(activeChar==='group')?null:refreshGroupMeta();   /* S3: 并行刷新群卡片预览/typing */
   try{const r=await api('/api/chars');digest=r.chars.map(c=>({...c,id:c.char_id}));
     /* 清库1027-A: 首次安装/清缓存后 LS_READ 为空 → 以当前 last_seq 播种已读基线, 防全局递增seq被当成海量未读红标 */
     if(!localStorage.getItem(LS_READ)){
       try{const base={};digest.forEach(c=>{base[c.id]=c.last_seq||0});localStorage.setItem(LS_READ,JSON.stringify(base))}catch(e){}
     }
     digest.forEach(c=>{if(CMAP[c.id])Object.assign(CMAP[c.id],c)});   /* 切片5: 回写avatar等字段 */
-    if(!activeChar)renderList();
+    if(!activeChar){if(gm)await gm;renderList();}
     else{const d=digest.find(x=>x.char_id===activeChar);
       if(d)$('typingHint').style.display=d.typing?'block':'none'}
   }catch(e){/* 网络抖动静默 */}
@@ -736,6 +903,7 @@ async function openChat(cid){
   pollOnce();
 }
 function closeChat(){
+  if(activeChar==='group'){closeGroupChat();return;}   /* S3: 群态关闭兼容 */
   const cid=activeChar,orphan=pending.slice();   /* P0-1: 切角色前撤回未发送的已上传图 */
   pending=[];renderAtt();
   if(cid)orphan.forEach(p=>{if(p.seq)api('/api/att_del',{method:'POST',body:JSON.stringify({char_id:cid,seq:p.seq})}).catch(()=>{})});
@@ -760,6 +928,7 @@ function syncErrPills(list){   /* P0-1: err_seqs=[{seq,error}]与DOM pill双向�
   });
 }
 async function pollOnce(){
+  if(activeChar==='group'){await groupPoll();return;}   /* S3: 群聊独立轮询分支(早退) */
   if(!activeChar||loadingHistory)return;   /* S1: 历史加载中暂停增量轮询, 完成后下轮补齐, 消息不丢 */
   const cid=activeChar;
   try{
@@ -862,6 +1031,210 @@ async function onPicked(inp){
   }
 }
 function zoomImg(u){if(!u)return;$('imgBig').src=u;$('imgOverlay').style.display='flex'}
+/* ---------- S3.1: 群聊前端 (DL MeetView 见面风: 六格拼贴/相亲相爱一家人/彩铅气泡/群世界书/群底图) ---------- */
+const GROUP_NAME='相亲相爱一家人';
+let groupSinceSeq=0,groupRendered=new Set(),groupFirstSeq=0,groupLastTsShown=0,groupLoading=false,groupLoadToken=0;
+let groupTypingIds=[],groupPreview='',groupPreviewTs=0,groupMetaSeq=0,groupMetaBusy=false;
+function groupMeta(m){if(!m||!m.meta)return{};if(typeof m.meta==='object')return m.meta;try{return JSON.parse(m.meta)}catch(e){return{}}}
+function groupIsSystem(m){const mt=groupMeta(m);return m.role==='system'||m.kind==='system'||mt.system===true}
+function groupSpeaker(m){
+  if(m.role==='user')return null;
+  const mt=groupMeta(m),sp=mt.speaker;
+  if(sp&&CMAP[sp])return sp;
+  if(m.char_id&&CMAP[m.char_id])return m.char_id;
+  return null;
+}
+function groupUserAvatarHtml(sz){
+  return `<img class="avatarImg" src="${BASE+(USER_AV||'/media/avatars/user.jpg')}" style="width:${sz}px;height:${sz}px" alt="小墨" data-sz="${sz}" onerror="gAvatarFallback(this)">`;
+}
+function gAvatarFallback(img){
+  const sz=parseInt(img.getAttribute('data-sz')||'44',10),p=img.parentNode;
+  if(p)p.innerHTML=`<div class="avatar" style="background:#EADBC7;color:#3B2F22;width:${sz}px;height:${sz}px;font-size:${Math.round(sz*0.4)}px">墨</div>`;
+}
+function groupAvatarHtml(sz,withBadge){
+  const cells=CHARS.map(c=>`<span>${avatarHtml(c.id,sz)}</span>`).join('')+`<span>${groupUserAvatarHtml(sz)}</span>`;
+  return `<div class="gavatar-wrap" style="width:${sz}px;height:${sz}px"><div class="gavatar">${cells}</div>${withBadge===false?'':'<i class="gavatar-badge">群</i>'}</div>`;
+}
+function groupCardInnerHtml(){
+  const typing=groupTypingIds.length>0;
+  const prev=(typing&&!groupPreview)?'群里有人正在输入…':(groupPreview||'和五个角色一起聊天');
+  const time=groupPreviewTs?fmtTime(groupPreviewTs):'';
+  return groupAvatarHtml(44)+`
+    <div class="crow-mid"><div class="crow-name">${GROUP_NAME}</div>
+    <div class="crow-preview${typing?' typing':''}">${typing?'<span class="gdot"></span>':''}${esc(prev)}</div></div>
+    <div class="crow-right"><div class="crow-time">${time}</div></div>`;
+}
+function groupPreviewFromMsg(m){
+  if(!m)return;
+  const mt=groupMeta(m);
+  let text=String(m.content||'').replace(/\s+/g,' ').trim();
+  if(!text)text='……';
+  if(groupIsSystem(m))groupPreview=text;
+  else if(m.role==='user')groupPreview='小墨：'+text;
+  else{const sp=mt.speaker;const nm=(sp&&CMAP[sp])?CMAP[sp].name:(sp||'群成员');groupPreview=nm+'：'+text;}
+  groupPreviewTs=Number(m.ts)||groupPreviewTs||0;
+}
+async function refreshGroupMeta(){
+  if(groupMetaBusy)return;
+  groupMetaBusy=true;
+  try{
+    const [t,r]=await Promise.all([
+      api('/api/group/typing').catch(()=>null),
+      api(`/api/poll?char_id=group${groupMetaSeq?'&since='+groupMetaSeq:'&full=1'}`).catch(()=>null)
+    ]);
+    if(t&&Array.isArray(t.typing))groupTypingIds=t.typing.filter(id=>CMAP[id]);
+    const msgs=(r&&Array.isArray(r.msgs))?r.msgs:[];
+    if(msgs.length){const last=msgs[msgs.length-1];groupPreviewFromMsg(last);groupMetaSeq=Math.max(groupMetaSeq||0,last.seq||0);}
+    if(activeChar==='group')applyGroupTyping();
+  }catch(e){}
+  finally{groupMetaBusy=false}
+}
+function applyGroupTyping(){
+  const el=$('groupTyping'),hint=$('groupTypingText');if(!el)return;
+  const names=groupTypingIds.map(id=>CMAP[id]?CMAP[id].name:id).filter(Boolean);
+  if(!names.length){el.style.display='none';if(hint)hint.textContent='';return}
+  let who=names[0];
+  if(names.length===2)who=names[0]+'、'+names[1];
+  else if(names.length>2)who=names[0]+'、'+names[1]+' 等';
+  if(hint)hint.textContent=who+' 正在输入';
+  el.style.display='flex';
+}
+async function groupTyping(){
+  try{
+    const r=await api('/api/group/typing');
+    if(r&&Array.isArray(r.typing))groupTypingIds=r.typing.filter(id=>CMAP[id]);
+    applyGroupTyping();
+  }catch(e){}
+}
+function groupBubbleHtml(m){
+  if(groupIsSystem(m))return `<div class="g-sys" data-seq="${m.seq}"><span>${esc(m.content||'群聊记忆已重置')}</span></div>`;
+  const user=m.role==='user',sp=groupSpeaker(m),c=sp&&CMAP[sp]?CMAP[sp]:null,mt=groupMeta(m);
+  const name=user?'小墨':(c?c.name:(mt.speaker||'群成员'));
+  const tone=user?'user':(sp&&CMAP[sp]?sp:'fallback');
+  const txt=String(m.content||'').trim()||'……';
+  const av=user?groupUserAvatarHtml(44):(sp&&CMAP[sp]?avatarHtml(sp,44):'<div class="avatar" style="background:#CBBFA9;width:44px;height:44px;font-size:17px">群</div>');
+  return `<div class="row g-row g-tone-${tone}${user?' user':''}" data-seq="${m.seq}"><div class="g-av">${av}</div><div class="g-body"><div class="g-name">${esc(name)}</div><div class="g-bubble">${esc(txt)}</div></div></div>`;
+}
+function groupAppend(m){
+  if(!m||m.seq==null||groupRendered.has(m.seq))return false;
+  const area=$('groupArea');if(!area)return false;
+  const em=$('groupEmpty');if(em)em.remove();
+  const ts=Number(m.ts)||0;
+  if(area.childElementCount===0){if(ts)area.insertAdjacentHTML('beforeend',`<div class="time-pill"><span>${fmtTime(ts)}</span></div>`)}
+  else if(ts&&groupLastTsShown&&ts-groupLastTsShown>300)area.insertAdjacentHTML('beforeend',`<div class="time-pill"><span>${fmtTime(ts)}</span></div>`);
+  area.insertAdjacentHTML('beforeend',groupBubbleHtml(m));
+  groupRendered.add(m.seq);
+  if(ts)groupLastTsShown=ts;
+  return true;
+}
+function groupRender(msgs){
+  (msgs||[]).forEach(m=>groupAppend(m));
+  const lastRaw=(msgs&&msgs.length)?msgs[msgs.length-1]:null;
+  if(lastRaw&&lastRaw.seq!=null)groupSinceSeq=Math.max(groupSinceSeq||0,lastRaw.seq);
+}
+function scrollGroupBottom(){const a=$('groupArea');if(a)a.scrollTop=a.scrollHeight}
+async function groupPoll(){
+  if(activeChar!=='group'||groupLoading)return;
+  try{
+    const r=await api(`/api/poll?char_id=group&since=${groupSinceSeq||0}`);
+    if(activeChar!=='group')return;
+    const msgs=(r&&Array.isArray(r.msgs))?r.msgs:[];
+    if(msgs.length){
+      const before=groupRendered.size;
+      groupRender(msgs);
+      if(groupRendered.size>before)scrollGroupBottom();
+      const last=msgs[msgs.length-1];
+      groupPreviewFromMsg(last);groupMetaSeq=Math.max(groupMetaSeq||0,last.seq||0);
+    }
+    groupTyping();
+  }catch(e){}
+}
+async function openGroupChat(){
+  if(!$('groupScreen')||activeChar==='group')return;
+  activeChar='group';
+  $('listScreen').style.display='none';$('chatScreen').style.display='none';
+  $('groupScreen').style.display='flex';
+  applyBg('group');
+  buildGroupChips();
+  $('groupArea').innerHTML='';groupRendered=new Set();groupSinceSeq=0;groupFirstSeq=0;groupLastTsShown=0;
+  groupLoading=true;const token=++groupLoadToken;
+  applyGroupTyping();
+  try{
+    const r=await api('/api/poll?char_id=group&full=1');
+    if(activeChar!=='group'||token!==groupLoadToken)return;
+    const msgs=(r&&Array.isArray(r.msgs))?r.msgs:[];
+    if(msgs.length){
+      groupRender(msgs);groupFirstSeq=msgs[0].seq||0;scrollGroupBottom();
+      const last=msgs[msgs.length-1];groupPreviewFromMsg(last);groupMetaSeq=Math.max(groupMetaSeq||0,last.seq||0);
+    }else{
+      $('groupArea').innerHTML='<div id="groupEmpty" class="g-empty">群里还很安静，发句话试试吧</div>';
+    }
+    groupLoading=false;
+    groupTyping();
+  }catch(e){
+    if(token===groupLoadToken){groupLoading=false;if(activeChar==='group')toast('加载群聊失败');}
+  }
+}
+function closeGroupChat(){
+  if(activeChar!=='group')return;
+  groupLoadToken++;groupLoading=false;activeChar=null;
+  $('groupScreen').style.display='none';$('listScreen').style.display='flex';
+  refreshDigest();
+}
+function buildGroupChips(){
+  const bar=$('groupAtBar');
+  if(bar)bar.innerHTML=CHARS.map(c=>`<button type="button" class="g-at-chip" onclick="groupMention('${c.id}')">${avatarHtml(c.id,18)}<span>${esc(c.name)}</span></button>`).join('');
+  const ha=$('groupHeaderAvatar');if(ha)ha.innerHTML=groupAvatarHtml(32,false);
+}
+function groupMention(cid){
+  if(activeChar!=='group')return;
+  const c=CMAP[cid],el=$('groupMsgInput');if(!c||!el)return;
+  const ins='@'+c.name+' ';
+  el.focus();
+  const sel=window.getSelection?window.getSelection():null;
+  let range=null;
+  if(sel&&sel.rangeCount){const r=sel.getRangeAt(0);if(el.contains(r.commonAncestorContainer))range=r;}
+  if(range){
+    range.deleteContents();
+    const tn=document.createTextNode(ins);
+    range.insertNode(tn);
+    range.setStartAfter(tn);range.collapse(true);
+    sel.removeAllRanges();sel.addRange(range);
+  }else{
+    el.textContent=(el.textContent||'')+ins;
+    if(sel){const r2=document.createRange();r2.selectNodeContents(el);r2.collapse(false);sel.removeAllRanges();sel.addRange(r2);}
+  }
+  autoGrow(el);
+}
+async function groupReset(){
+  if(activeChar!=='group'||sending)return;
+  if(!confirm('重置'+GROUP_NAME+'？五个角色的群聊记忆都会清空。'))return;
+  await groupSend('/new');
+}
+async function groupSend(forced){
+  if(activeChar!=='group'||sending)return;
+  const el=$('groupMsgInput'),isForced=typeof forced==='string';
+  const text=(isForced?forced:(el?el.innerText:'')).trim();
+  if(!text)return;
+  sending=true;const btn=$('groupSendBtn');if(btn)btn.disabled=true;
+  try{
+    /* 后端群分支实际路由为 POST /api/msg (handler post_msg), 与私聊同端点 */
+    const r=await api('/api/msg',{method:'POST',body:JSON.stringify({char_id:'group',text})});
+    const ts=r.ts||Date.now()/1000;
+    const isNew=(text.toLowerCase()==='/new')||r.is_new===true;
+    let pm;
+    if(isNew)pm={seq:r.seq,role:'system',kind:'system',content:'（群聊记忆已重置）',ts:ts,meta:{mode:'group',system:true}};
+    else pm={seq:r.seq,role:'user',kind:'text',content:text,ts:ts,meta:{mode:'group',speaker:'小墨'}};
+    if(activeChar==='group'&&r.seq!=null){
+      groupAppend(pm);scrollGroupBottom();
+      groupPreviewFromMsg(pm);groupMetaSeq=Math.max(groupMetaSeq||0,r.seq||0);
+    }
+    if(!isForced&&el){el.innerHTML='';autoGrow(el)}
+    setTimeout(()=>{if(activeChar==='group')groupTyping()},250);
+    setTimeout(()=>{if(activeChar==='group')pollOnce()},450);
+  }catch(e){toast('发送失败: '+e.message)}
+  sending=false;if(btn)btn.disabled=false;
+}
 async function sendMsg(){
   if(!activeChar||sending)return;
   const el=$('msgInput'),text=el.innerText.trim();
@@ -1097,8 +1470,10 @@ let USER_AV='';       /* 切片5: 我的头像(/api/config.avatar_user) */
 function bgAll(){try{return JSON.parse(localStorage.getItem(LS_BG)||'{}')}catch(e){return{}}}
 function bgState(cid){return bgAll()[cid||activeChar]||{mode:'none',value:''}}
 function bgSave(cid,c){const a=bgAll();a[cid||activeChar]=c;localStorage.setItem(LS_BG,JSON.stringify(a))}
-function applyBg(cid){const el=$('chatScreen');el.style.background='';
-  const c=bgState(cid);
+function applyBg(cid){
+  const key=cid||activeChar,isGroup=key==='group';
+  const el=$(isGroup?'groupScreen':'chatScreen');el.style.background='';
+  const c=bgState(key);
   if(c.mode==='image'&&c.value){
     const v=c.value+(c.value.includes('?')?'&':'?')+'_t='+(c.u_ts||Date.now());
     el.style.background='#f5f5f5 url("'+BASE+v+'") center/cover no-repeat';}}
@@ -1107,6 +1482,8 @@ function markBg(){const c=bgState(bgCfgChar),m=(c.mode==='color')?'none':(c.mode
   $('bgImgOpt').classList.toggle('on',m==='image');
   $('bgImgBtn').style.display=m==='image'?'block':'none'}
 function buildBgCharRow(){const r=$('bgCharRow');if(!r)return;let h='';
+  const gsel=(bgCfgChar==='group');
+  h+=`<span data-c="group" onclick="bgPickChar('group')" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;margin:2px;border-radius:14px;cursor:pointer;border:1.5px solid ${gsel?'#6E9B84':'transparent'};font-size:13px">${groupAvatarHtml(20,false)}群</span>`;
   CHARS.forEach(c=>{const sel=(c.id===bgCfgChar);
     h+=`<span data-c="${c.id}" onclick="bgPickChar('${c.id}')" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;margin:2px;border-radius:14px;cursor:pointer;border:1.5px solid ${sel?CMAP[c.id].color:'transparent'};font-size:13px">${avatarHtml(c.id,20)}${c.name}</span>`});
   r.innerHTML=h}

@@ -326,6 +326,8 @@ GROUP_CHAR_ID = "group"                     # messages 行 char_id
 GROUP_WORLDBOOK_KEY = "worldbook_group"     # meta 表键
 GROUP_INTEL_USER_ID = "group_chatapp"       # 宫殿 ingest user_id
 GROUP_IDLE_SEC = 2 * 3600                   # 群静默触发阈值
+GROUP_IDLE_COOLDOWN = 30 * 60               # 审计S4.5-medium: idle触发冷却, 失败/空轮也记账防60s风暴
+_GROUP_IDLE_LAST = {"ts": 0.0}              # 上次idle轮发起时间(成败都记)
 GROUP_ROUND_MIN, GROUP_ROUND_MAX = 2, 3     # 每轮回复角色数
 GROUP_WARMUP_N = 20                         # agent 重建后热身重放条数
 GROUP_REPLY_BUDGET_EXTRA = 2                # @追加预算上限
@@ -487,7 +489,7 @@ def _group_private_line(char, now=None):
 
 
 async def _group_intel_line(char, now=None):
-    """S1 F: 群聊旁路情报三源(每轮现拼, 不入记忆): App/微信群/该角色私聊24h; 空段跳过, 全空返回''"""
+    """S1 F + S4.5: 群聊旁路情报四源(每轮现拼, 不入记忆): App/微信群/该角色私聊24h/朋友圈全局动态; 空段跳过, 全空返回''"""
     parts = []
     try:
         app_line = await asyncio.to_thread(_side_intel_app_line)
@@ -507,6 +509,12 @@ async def _group_intel_line(char, now=None):
         pri_line = ""
     if pri_line:
         parts.append(pri_line)
+    try:
+        mom_line = await asyncio.to_thread(_group_moment_line)
+    except Exception:
+        mom_line = ""
+    if mom_line:
+        parts.append(mom_line)
     if not parts:
         return ""
     return "[群聊旁路情报·不入记忆] " + " | ".join(parts)
@@ -750,13 +758,15 @@ async def _group_idle_loop():
                         (GROUP_CHAR_ID,)).fetchone()
                 if r is not None:
                     last_ts = float(r["ts"] or 0)
-                    if now - last_ts > GROUP_IDLE_SEC:
+                    if now - last_ts > GROUP_IDLE_SEC and \
+                       now - _GROUP_IDLE_LAST.get("ts", 0.0) >= GROUP_IDLE_COOLDOWN:
                         awake = [c for c in CHARS if not _is_asleep(c)]
                         if awake:
                             starter = random.choice(awake)
                             print(f"[chatapp] group: idle trigger -> {starter}", flush=True)
                             await _group_round({"kind": "idle", "user_seq": 0,
                                                 "mentions": [], "starter": starter})
+                            _GROUP_IDLE_LAST["ts"] = now   # 成败都记账: 防失败轮60s重触发风暴
         except Exception as e:
             print(f"[chatapp] group: idle loop error: {e}", flush=True)
         await asyncio.sleep(60.0)
@@ -1725,7 +1735,7 @@ def _chat_dna_slice(char):
 
 
 # ---------------- 1227: 四方消息互通·旁路情报(只拼当轮prompt, 不入记忆) ----------------
-# 三源各自独立 try/except fail-open；_state_line 每轮末尾拼一行，用完即弃，绝不写任何记忆存储。
+# 各源各自独立 try/except fail-open；_state_line 每轮末尾拼一行，用完即弃，绝不写任何记忆存储。
 _SIDE_INTEL_APP_URL = "http://127.0.0.1:8795/api/state/summary"
 _SIDE_INTEL_APP_CONFIG = "/Users/potato/土小豆/系统代码/DreamLanding/server/config.json"
 _SIDE_INTEL_WEFLOW_URL = "http://127.0.0.1:5031/api/v1/messages?talker=45267340890@chatroom&limit=50&order=desc"
@@ -1733,6 +1743,11 @@ _SIDE_INTEL_WEFLOW_TOKEN = "/Users/potato/Library/Application Support/GenericAge
 _SIDE_INTEL_MOMENTS_DIR = "/Users/potato/土小豆/系统代码/GA家园系统/web/assets/moments"
 # 1227 fix(audit2): 朋友圈正文真实存于 homestead.db posts表(目录JSON恒空), _side_intel_moment_line 优先读库
 _SIDE_INTEL_MOMENTS_DB = "/Users/potato/土小豆/系统代码/GA家园系统/server/homestead.db"
+
+# S4.5: 群聊旁路第四源·朋友圈全局动态缓存(同轮全角色共用; TTL 600s, 照群聊缓存pattern)
+_GROUP_MOMENT_TTL = 600
+_GROUP_MOMENT_CACHE = {"ts": 0.0, "line": ""}
+_GROUP_MOMENT_LOCK = threading.Lock()
 _SIDE_INTEL_GROUP_KEEP = 8
 _SIDE_INTEL_GROUP_TTL = 600
 _SIDE_INTEL_GROUP_CACHE = {"ts": 0.0, "msgs": []}   # 群聊最近消息缓存(10分钟)
@@ -2072,6 +2087,93 @@ def _side_intel_moment_line(char):
             return ""
         label = _side_intel_day_label(date_s, mtime)
         return f'你的朋友圈最新1条({label}): "{text}"'
+    except Exception:
+        return ""
+
+
+def _group_moment_pick_name(actor_id, raw_name):
+    """S4.5: 角色名优先CHAR_NAMES(主角五人), 其余用actors表名; 全空回退'某角色'"""
+    nm = _side_intel_clean(raw_name)
+    if nm in _GROUP_NAME_TO_CHAR:
+        return CHAR_NAMES.get(_GROUP_NAME_TO_CHAR[nm], nm)
+    if nm:
+        return nm
+    return "某角色"
+
+
+def _group_moment_build(db_path, max_len=350):
+    """S4.5: 只读拼群视角朋友圈: 最新2条posts(不分角色)+每条全部comments(楼中楼带@被回复者),
+    总长≤max_len超则截断加'…'; 异常向上抛, 由_group_moment_line统一fail-open返回空串。"""
+    con = sqlite3.connect("file:" + str(db_path) + "?mode=ro", uri=True, timeout=2)
+    try:
+        posts = con.execute(
+            "SELECT p.id, p.actor_id, p.content, p.created_at, a.name"
+            " FROM posts p LEFT JOIN actors a ON p.actor_id = a.id"
+            " ORDER BY p.id DESC LIMIT 2").fetchall()
+        if not posts:
+            return ""
+        post_parts = []
+        for pid, p_aid, p_content, p_created, p_aname in posts:
+            text = _side_intel_clean(p_content)
+            if not text:
+                continue
+            author = _group_moment_pick_name(p_aid, p_aname)
+            date_s = str(p_created or "")[5:10].replace("-", "")
+            head = (f'{author}({date_s})发圈"{text}"' if date_s
+                    else f'{author}发圈"{text}"')
+            rows = con.execute(
+                "SELECT c.id, c.actor_id, c.content, c.parent_id, a.name,"
+                " pc.actor_id, pa.name"
+                " FROM comments c LEFT JOIN actors a ON c.actor_id = a.id"
+                " LEFT JOIN comments pc ON c.parent_id = pc.id"
+                " LEFT JOIN actors pa ON pc.actor_id = pa.id"
+                " WHERE c.post_id = ? ORDER BY c.id", (pid,)).fetchall()
+            cparts = []
+            for _cid, c_aid, c_content, parent_id, c_aname, p_caid, p_cname in rows:
+                ctext = _side_intel_clean(c_content)
+                if not ctext:
+                    continue
+                cname = _group_moment_pick_name(c_aid, c_aname)
+                if parent_id:
+                    reply_to = _group_moment_pick_name(p_caid, p_cname)   # 审计S4.5-low: cname缺失也走"某角色"兜底, @不静默丢
+                    if reply_to:
+                        ctext = "@" + reply_to + ctext
+                cparts.append(f'{cname}"{ctext}"')
+            if cparts:
+                head += f"←{len(cparts)}评: " + "/".join(cparts)
+            else:
+                head += "←0评"
+            post_parts.append(head)
+        if not post_parts:
+            return ""
+        line = "朋友圈: " + "; ".join(post_parts)
+        if len(line) > max_len:
+            line = line[: max_len - 1] + "…"
+        return line
+    finally:
+        con.close()
+
+
+def _group_moment_line(db_path=None, now=None):
+    """S4.5: 群聊旁路第四源(群视角朋友圈全局动态): TTL 600s 缓存全角色共用(同轮只查一次库),
+    任何异常(无库/表缺失/锁等)返回''(fail-open), 不入任何记忆。"""
+    try:
+        now_t = time.time() if now is None else float(now)
+        path = str(db_path) if db_path is not None else _SIDE_INTEL_MOMENTS_DB
+        if db_path is not None:   # 显式路径(自测/排障)不走全局缓存, 也不污染缓存
+            return _group_moment_build(path)
+        with _GROUP_MOMENT_LOCK:
+            ts = float(_GROUP_MOMENT_CACHE.get("ts") or 0.0)
+            if (ts > 0 and 0 <= now_t - ts < _GROUP_MOMENT_TTL
+                    and _GROUP_MOMENT_CACHE.get("path") == path):
+                return _GROUP_MOMENT_CACHE.get("line") or ""
+            line = _group_moment_build(path)
+            # 审计S4.5-low: 空结果降级短缓存(60s), 新发圈无需干等满TTL; 非空照旧600s
+            _GROUP_MOMENT_CACHE["ts"] = (now_t if line
+                                         else now_t - (_GROUP_MOMENT_TTL - 60.0))
+            _GROUP_MOMENT_CACHE["path"] = path
+            _GROUP_MOMENT_CACHE["line"] = line
+            return line
     except Exception:
         return ""
 

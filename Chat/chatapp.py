@@ -15,7 +15,7 @@
   服务改8789, 单例锁独立用GA_LOCK_PORT=19544(避开878x段, 防再撞)。
 文件位置事由: GADIR非git仓, 真文件放家园repo Chat/入库; GA运行时经GA_RUNTIME_DIR引用。
 """
-import asyncio, datetime, json, os, queue as Q, re, shutil, sqlite3, subprocess, sys, threading, time, uuid
+import asyncio, datetime, json, os, queue as Q, random, re, shutil, sqlite3, subprocess, sys, threading, time, uuid
 import urllib.request
 from contextlib import contextmanager
 
@@ -219,11 +219,15 @@ def _msg_dict(r):
 
 # ---------------- per-char agent服务(照apiapp CharService, 不import) ----------------
 
+WORLDBOOK_KEY = "worldbook"   # S1: 前移至此, 供CharService默认参数在类定义期引用
+
+
 class CharService:
     """懒构建常驻agent(进程内上下文累积) + 宫殿ctx"""
 
-    def __init__(self, char):
+    def __init__(self, char, worldbook_key=WORLDBOOK_KEY):
         self.char = char
+        self.worldbook_key = worldbook_key   # S1: 私聊默认worldbook, 群session传worldbook_group
         self.ctx = CharCtx(char)
         self._build_lock = threading.Lock()
         self.agent = None
@@ -237,7 +241,7 @@ class CharService:
                     persona = self.ctx.load_persona()
                     if persona:
                         agent.extra_sys_prompts.append(persona)
-                    _apply_worldbook(agent)   # M2: persona之后注入共享世界书(读meta; 无则不注入)
+                    _apply_worldbook(agent, self.worldbook_key)   # M2: persona之后注入共享世界书(读meta; 无则不注入)
                     self.ctx.apply_model(agent)
                     threading.Thread(target=agent.run, daemon=True).start()
                     if MEDIA_HINTS.get(self.char):   # M3: per-char媒体命令修正(五角色共进程, 音色防串)
@@ -247,7 +251,7 @@ class CharService:
                         if _ov:
                             agent.extra_sys_prompts.append(_ov)
                     self.agent = agent
-                    _apply_worldbook(agent)   # 竞态自愈: 构建期间若世界书被热更, 落成时再校一次
+                    _apply_worldbook(agent, self.worldbook_key)   # 竞态自愈: 构建期间若世界书被热更, 落成时再校一次
                     print(f"[chatapp] {self.char}: agent ready", flush=True)
                 except Exception as e:
                     self.build_error = str(e)
@@ -270,27 +274,26 @@ def _svc(char):
 
 # ---------------- M2 共享世界书(meta表持久化 + 已构建agent热更新) ----------------
 
-WORLDBOOK_KEY = "worldbook"
 WORLDBOOK_TAG = "[共享世界书]"
 
 
-def get_worldbook():
+def get_worldbook(key=WORLDBOOK_KEY):
     with db() as conn:
-        r = conn.execute("SELECT value FROM meta WHERE key=?", (WORLDBOOK_KEY,)).fetchone()
+        r = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
     return r["value"] if r else ""
 
 
-def set_worldbook(text):
+def set_worldbook(text, key=WORLDBOOK_KEY):
     with db() as conn:
         conn.execute("INSERT INTO meta(key, value) VALUES(?, ?) "
                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                     (WORLDBOOK_KEY, text))
+                     (key, text))
 
 
-def _apply_worldbook(agent):
+def _apply_worldbook(agent, key=WORLDBOOK_KEY):
     """把最新世界书同步进agent.extra_sys_prompts: 替换旧段/新增/清空即删段.
     agentmain.run 每次task重组sys_prompt都重读该列表(2026-10-27核实), 故热更新下一轮即生效."""
-    text = get_worldbook().strip()
+    text = get_worldbook(key).strip()
     prompts = agent.extra_sys_prompts
     out, replaced = [], False
     for p in prompts:
@@ -308,9 +311,457 @@ def _apply_worldbook(agent):
 
 
 def _hot_update_worldbook():
-    """保存后同步所有已构建agent; 未构建角色在get_agent时注入(含构建期竞态自愈)"""
-    return sum(1 for svc in list(SERVICES.values())   # S1: 快照迭代, 防worker并发setdefault致RuntimeError
-               if svc.agent is not None and _apply_worldbook(svc.agent))
+    """保存后同步所有已构建agent(私聊+群两份池, 各按自己的worldbook_key); 未构建角色在get_agent时注入"""
+    n = 0
+    for pool in (SERVICES, GROUP_SERVICES):   # S1: 快照迭代, 防worker并发setdefault致RuntimeError
+        for svc in list(pool.values()):
+            if svc.agent is not None and _apply_worldbook(
+                    svc.agent, getattr(svc, "worldbook_key", WORLDBOOK_KEY)):
+                n += 1
+    return n
+
+
+# ---------------- S1 群聊核心(GROUP_SERVICES + 群轮编排器 + 群世界书 + 旁路情报) ----------------
+GROUP_CHAR_ID = "group"                     # messages 行 char_id
+GROUP_WORLDBOOK_KEY = "worldbook_group"     # meta 表键
+GROUP_INTEL_USER_ID = "group_chatapp"       # 宫殿 ingest user_id
+GROUP_IDLE_SEC = 2 * 3600                   # 群静默触发阈值
+GROUP_ROUND_MIN, GROUP_ROUND_MAX = 2, 3     # 每轮回复角色数
+GROUP_WARMUP_N = 20                         # agent 重建后热身重放条数
+GROUP_REPLY_BUDGET_EXTRA = 2                # @追加预算上限
+
+GROUP_SERVICES = {}     # char -> CharService(群session, worldbook_key=GROUP_WORLDBOOK_KEY)
+GROUP_WATERMARKS = {}   # char -> 已消化到的群消息 seq(内存态)
+GROUP_TYPING = {}       # char -> True(当前轮进行中角色, 内存态)
+_GROUP_ROUND_LOCK = asyncio.Lock()   # 同一时刻仅允许一个群轮(非阻塞 trylock)
+
+GROUP_TRIGGER_NORMAL = ("[群聊轮次] 以上是家园群聊新消息。你是{name}，正在群里。请以你的口吻发一条群聊消息（80字内），"
+                        "只输出消息正文：可以接前一个人的话、回应小墨、或自然开启新话题。不要代替其他角色说话，不要旁白。")
+GROUP_TRIGGER_IDLE = ("[群聊轮次] 群里安静了一阵。你是{name}，正在群里。请以你的口吻自然地开个头，"
+                      "发一条群聊消息（80字内），只输出消息正文：可以接之前的话题、回应小墨、或自然开启新话题。不要代替其他角色说话，不要旁白。")
+GROUP_TRIGGER_SLEEP_SUFFIX = "（你正在睡觉被@，迷糊中，可以简短含糊回应后表示要继续睡）（限30字内）"
+
+_GROUP_NAME_TO_CHAR = {v: k for k, v in CHAR_NAMES.items()}
+_GROUP_MENTION_RE = re.compile(
+    r"@(all(?![A-Za-z0-9_])|" + "|".join(re.escape(n) for n in CHAR_NAMES.values()) + r")", re.I)
+_GROUP_AT_ALL_RE = re.compile(r"@all(?![A-Za-z0-9_])", re.I)
+
+
+def _parse_group_mentions(text):
+    """S1 E-1: 解析文本内 @角色/@all; 按出现顺序返回char_id(去重); 无/未知名返回[]"""
+    out = []
+    for m in _GROUP_MENTION_RE.finditer(str(text or "")):
+        tok = m.group(1)
+        if tok.lower() == "all":
+            for c in CHARS:
+                if c not in out:
+                    out.append(c)
+        else:
+            c = _GROUP_NAME_TO_CHAR.get(tok)
+            if c and c not in out:
+                out.append(c)
+    return out
+
+
+def _is_asleep(char, now=None):
+    """S1 A: 基于SCHEDULE.activity_at活动文本含'睡'判定; SCHEDULE=None一律视为醒"""
+    if SCHEDULE is None:
+        return False
+    try:
+        seg = SCHEDULE.activity_at(char, now=now)
+        return bool(seg and "睡" in str(seg[2]))
+    except Exception:
+        return False
+
+
+def _svc_group(char):
+    """S1 C: 群agent池懒构建(仅被选入轮时才建), 同_svc语义"""
+    svc = GROUP_SERVICES.get(char)
+    if svc is None:
+        svc = GROUP_SERVICES.setdefault(char, CharService(char, worldbook_key=GROUP_WORLDBOOK_KEY))
+    return svc
+
+
+def _group_fetch_new_rows(wm, limit=40):
+    """S1 D-2: 取群转录seq>水位, 最近limit条, 返回seq升序"""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT seq, role, content, meta FROM messages WHERE char_id=? AND seq>? "
+            "ORDER BY seq DESC LIMIT ?",
+            (GROUP_CHAR_ID, int(wm or 0), int(limit))).fetchall()
+    return list(rows)[::-1]
+
+
+def _group_transcript_lines(rows):
+    """S1 D-2: 群行->'名字: 内容'(小墨/CHAR_NAMES[speaker]); 每条≤120字; system灰行跳过"""
+    lines = []
+    for r in rows:
+        try:
+            meta = json.loads(r["meta"]) if r["meta"] else {}
+        except Exception:
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        if meta.get("system"):
+            continue
+        text = _side_intel_clean(r["content"], 120)
+        if not text:
+            continue
+        if r["role"] == "user":
+            name = "小墨"
+        else:
+            sp = str(meta.get("speaker") or "")
+            name = CHAR_NAMES.get(sp, sp or "群聊")
+        lines.append(f"{name}: {text}")
+    return lines
+
+
+def _group_warmup(char, svc):
+    """S1 C: 群agent构建/重置/重建后, 取水位后最近GROUP_WARMUP_N条群消息按回放pair注入history,
+    水位更新为max(seq); 失败返回0且不抛错(fail-open)"""
+    try:
+        agent = svc.agent if svc is not None else None
+        if agent is None:
+            agent = svc.get_agent()
+    except Exception as e:
+        print(f"[chatapp] group: {char}: warmup get_agent failed: {e}", flush=True)
+        return 0
+    wm = int(GROUP_WATERMARKS.get(char, 0) or 0)
+    try:
+        rows = _group_fetch_new_rows(wm, GROUP_WARMUP_N)
+    except Exception as e:
+        print(f"[chatapp] group: {char}: warmup query failed: {e}", flush=True)
+        return 0
+    if not rows:
+        try:
+            svc._group_warmed = True
+        except Exception:
+            pass
+        return 0
+    lines = _group_transcript_lines(rows)
+    try:
+        hist = agent.llmclient.backend.history
+        if not isinstance(hist, list):
+            raise RuntimeError("agent history不可用")
+        if lines:
+            replay = "[群聊记录回放]\n" + "\n".join(lines)
+            hist.append({"role": "user", "content": [{"type": "text", "text": replay}]})
+            hist.append({"role": "assistant", "content": [{"type": "text", "text": "（已看过群聊记录）"}]})
+        max_seq = max(int(r["seq"]) for r in rows)
+        GROUP_WATERMARKS[char] = max_seq
+        try:
+            svc._group_warmed = True
+        except Exception:
+            pass
+        if lines:
+            print(f"[chatapp] group: {char}: warmup replayed {len(lines)} msgs (wm={max_seq})", flush=True)
+        return len(lines)
+    except Exception as e:
+        print(f"[chatapp] group: {char}: warmup inject failed: {e}", flush=True)
+        return 0
+
+
+def _group_private_line(char, now=None):
+    """S1 F-3: 该角色私聊近24h最近6条(role交替=你说/你听), 每条≤60字; 无记录返回''"""
+    try:
+        now = time.time() if now is None else float(now)
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT role, content FROM messages WHERE char_id=? AND role IN ('user','assistant') "
+                "AND ts>=? ORDER BY seq DESC LIMIT 6",
+                (char, now - 24 * 3600)).fetchall()
+        if not rows:
+            return ""
+        items = []
+        for r in reversed(list(rows)):
+            text = _side_intel_clean(r["content"], 60)
+            if not text:
+                continue
+            items.append(f'你{"说" if r["role"] == "assistant" else "听"}"{text}"')
+        if not items:
+            return ""
+        return "私聊: " + ", ".join(items)
+    except Exception:
+        return ""
+
+
+async def _group_intel_line(char, now=None):
+    """S1 F: 群聊旁路情报三源(每轮现拼, 不入记忆): App/微信群/该角色私聊24h; 空段跳过, 全空返回''"""
+    parts = []
+    try:
+        app_line = await asyncio.to_thread(_side_intel_app_line)
+    except Exception:
+        app_line = "App:离线"
+    if app_line:
+        parts.append(app_line)
+    try:
+        grp_line = await asyncio.to_thread(_side_intel_group_line)
+    except Exception:
+        grp_line = ""
+    if grp_line:
+        parts.append(grp_line)
+    try:
+        pri_line = await asyncio.to_thread(_group_private_line, char, now)
+    except Exception:
+        pri_line = ""
+    if pri_line:
+        parts.append(pri_line)
+    if not parts:
+        return ""
+    return "[群聊旁路情报·不入记忆] " + " | ".join(parts)
+
+
+def _group_pick_speakers(trigger, now=None):
+    """S1 D-1: mentions必入选(含睡着); 醒着随机补齐至[2,3]; 非mention≤GROUP_REPLY_BUDGET_EXTRA;
+    idle starter置首; 轮内随机洗牌定序"""
+    trigger = trigger or {}
+    mentions = []
+    for c in trigger.get("mentions") or []:
+        if c in CHARS and c not in mentions:
+            mentions.append(c)
+    starter = trigger.get("starter")
+    if starter in CHARS:
+        mandatory = [starter] + [c for c in mentions if c != starter]
+    else:
+        mandatory = mentions[:]
+    awake = [c for c in CHARS if not _is_asleep(c)]
+    pool = [c for c in awake if c not in mandatory]
+    max_extra_total = max(0, GROUP_ROUND_MAX - len(mandatory))
+    max_extras = min(GROUP_REPLY_BUDGET_EXTRA, max_extra_total, len(pool))
+    need = max(0, GROUP_ROUND_MIN - len(mandatory))
+    lo = min(need, max_extras)
+    n_extra = random.randint(lo, max_extras) if max_extras >= lo else 0
+    extras = random.sample(pool, n_extra) if n_extra else []
+    speakers = mandatory + extras
+    if starter in CHARS:
+        rest = [c for c in speakers if c != starter]
+        random.shuffle(rest)
+        speakers = [starter] + rest
+    else:
+        random.shuffle(speakers)
+    return speakers
+
+
+async def _group_gen_one(char, kind, starter, user_text, trigger_summary):
+    """S1 D-2: 单个群角色生成(照_proactive_once管线, 不走jobs表); 失败raise由编排器跳过"""
+    svc = _svc_group(char)
+    agent = await asyncio.to_thread(svc.get_agent)
+    _refresh_schedule_overlay(agent, char)
+    if not getattr(svc, "_group_warmed", False):
+        try:
+            await asyncio.to_thread(_group_warmup, char, svc)
+        except Exception as e:
+            print(f"[chatapp] group: {char}: warmup failed: {e}", flush=True)
+    wm = int(GROUP_WATERMARKS.get(char, 0) or 0)
+    rows = await asyncio.to_thread(_group_fetch_new_rows, wm, 40)
+    lines = _group_transcript_lines(rows)
+    base = GROUP_TRIGGER_IDLE if (kind == "idle" and char == starter) else GROUP_TRIGGER_NORMAL
+    instruction = base.format(name=CHAR_NAMES.get(char, char))
+    if _is_asleep(char):
+        instruction += GROUP_TRIGGER_SLEEP_SUFFIX
+    recall_query = user_text if (kind == "user" and user_text) else instruction
+    try:
+        mem = await asyncio.to_thread(svc.ctx.recall, query=recall_query)
+    except Exception as e:
+        print(f"[chatapp] group: {char}: recall failed: {e}", flush=True)
+        mem = ""
+    try:
+        intel = await _group_intel_line(char)
+    except Exception as e:
+        print(f"[chatapp] group: {char}: intel failed: {e}", flush=True)
+        intel = ""
+    segments = []
+    if intel:
+        segments.append(intel)
+    if mem:
+        segments.append(f"{mem}\n\n---\n[以上为记忆回响, 以下是本轮群聊任务]")
+    if lines:
+        segments.append("[群聊新消息]\n" + "\n".join(lines))
+    segments.append(instruction)
+    task_text = "\n\n".join(segments)
+    dq = agent.put_task(task_text, source=SERVICE_SOURCE)
+    start = time.time()
+    raw = None
+    while True:
+        try:
+            item = await asyncio.to_thread(dq.get, True, 1)
+        except Q.Empty:
+            item = None
+        if item and "done" in item:
+            raw = item.get("done", "") or ""
+            break
+        if time.time() - start > AGENT_TIMEOUT_SEC:
+            try:
+                agent.abort()
+            except Exception:
+                pass
+            raise TimeoutError(f"group agent超时({AGENT_TIMEOUT_SEC}s)已中止")
+    try:
+        await asyncio.to_thread(_scrub_agent_history, char, svc)
+    except Exception as e:
+        print(f"[chatapp] group: {char}: CoT洗史失败: {e}", flush=True)
+    if _ERR_FENCE_RE.search(raw):
+        raise RuntimeError("agent内部错误围栏")
+    e_i = raw.find("!!!Error:")
+    if e_i >= 0:
+        detail = " ".join(raw[e_i + 9:e_i + 309].split())[:200]
+        raise RuntimeError(f"上游模型错误: {detail}")
+    t_i = raw.find("🛠️ Tool:")
+    if t_i >= 0:
+        raw = raw[:t_i]
+    _s6 = _scrub_cot(_LLM_RUNNING_RE.sub("", _FILE_TAG_RE.sub("", raw)))
+    final = build_done_text(_s6).strip() if _s6.strip() else ""
+    if not final:
+        raise RuntimeError("产出为空")
+    seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "assistant", "text", final,
+                                  None, {"mode": "group", "speaker": char})
+    GROUP_WATERMARKS[char] = seq
+    try:
+        await asyncio.to_thread(svc.ctx.ingest, GROUP_INTEL_USER_ID, trigger_summary, final)
+    except Exception as e:
+        print(f"[chatapp] group: {char}: ingest failed: {e}", flush=True)
+    return final, seq
+
+
+async def _group_round_run(trigger):
+    kind = str(trigger.get("kind") or "user")
+    try:
+        user_seq = int(trigger.get("user_seq") or 0)
+    except Exception:
+        user_seq = 0
+    mentions = [c for c in (trigger.get("mentions") or []) if c in CHARS]
+    starter = trigger.get("starter")
+    user_text = ""
+    if kind == "user" and user_seq:
+        try:
+            user_text = (await asyncio.to_thread(_fetch_user_msg, user_seq) or "").strip()
+        except Exception as e:
+            print(f"[chatapp] group: fetch trigger msg failed: {e}", flush=True)
+    trigger_summary = (_side_intel_clean(user_text, 200)
+                       if (kind == "user" and user_text) else "（群聊静默主动开场）")
+    speakers = _group_pick_speakers(trigger)
+    if not speakers:
+        print(f"[chatapp] group: round skipped, no speakers trigger={kind}", flush=True)
+        return False
+    GROUP_TYPING.clear()
+    GROUP_TYPING.update({c: True for c in speakers})
+    queue = list(speakers)
+    queued = set(speakers)
+    attempted = set()
+    done_speakers = []
+    appended = 0
+    idx = 0
+    while idx < len(queue):
+        char = queue[idx]
+        idx += 1
+        if char in attempted:
+            continue
+        attempted.add(char)
+        try:
+            final, _seq = await _group_gen_one(char, kind, starter, user_text, trigger_summary)
+        except Exception as e:
+            print(f"[chatapp] group: {char}: skipped ({e})", flush=True)
+            GROUP_TYPING.pop(char, None)
+            continue
+        GROUP_TYPING.pop(char, None)
+        done_speakers.append(char)
+        try:   # @只轮内追加: 未发言且醒着, 预算≤GROUP_REPLY_BUDGET_EXTRA; 绝不开新轮
+            for mc in _parse_group_mentions(final):
+                if mc in attempted or mc in queued:
+                    continue
+                if _is_asleep(mc):
+                    continue
+                if appended >= GROUP_REPLY_BUDGET_EXTRA:
+                    break
+                queue.append(mc)
+                queued.add(mc)
+                appended += 1
+                GROUP_TYPING[mc] = True
+                print(f"[chatapp] group: {char} @{CHAR_NAMES.get(mc, mc)}, append to round", flush=True)
+        except Exception as e:
+            print(f"[chatapp] group: {char}: mention append failed: {e}", flush=True)
+    for char in done_speakers:   # S1 D-3: 群B10保险丝(轮末重建+立即热身)
+        svc = GROUP_SERVICES.get(char)
+        if svc and svc.agent and _agent_ctx_chars(svc) > 150000:
+            print(f"[chatapp] group: {char}: 上下文超150k字符, 换新CharService懒重建(记忆在宫殿)", flush=True)
+            GROUP_SERVICES[char] = CharService(char, worldbook_key=GROUP_WORLDBOOK_KEY)
+            GROUP_WATERMARKS[char] = 0
+            try:
+                new_svc = GROUP_SERVICES[char]
+                await asyncio.to_thread(new_svc.get_agent)
+                await asyncio.to_thread(_group_warmup, char, new_svc)
+            except Exception as e:
+                print(f"[chatapp] group: {char}: B10 warmup failed: {e}", flush=True)
+    print(f"[chatapp] group: round done, speakers={','.join(done_speakers)} "
+          f"trigger={kind} seq={user_seq} mentions={','.join(mentions)}", flush=True)
+    return True
+
+
+async def _group_round(trigger):
+    """S1 D: 群轮编排器入口(串行); 同一时刻仅一轮, 非阻塞trylock抢不到跳过"""
+    trigger = trigger or {}
+    if _GROUP_ROUND_LOCK.locked():
+        print(f"[chatapp] group: round skipped (busy) trigger={trigger.get('kind')}", flush=True)
+        return False
+    await _GROUP_ROUND_LOCK.acquire()
+    try:
+        return await _group_round_run(trigger)
+    except Exception as e:
+        print(f"[chatapp] group: round error: {e}", flush=True)
+        return False
+    finally:
+        try:
+            GROUP_TYPING.clear()
+        except Exception:
+            pass
+        _GROUP_ROUND_LOCK.release()
+
+
+async def _group_idle_loop():
+    """S1 E-2: 每60s检查群静默>2h且8-23点, 随机醒着角色打头阵开一轮(kind=idle)"""
+    while True:
+        try:
+            now = time.time()
+            lt = time.localtime(now)
+            if PROACTIVE_HOUR_START <= lt.tm_hour < PROACTIVE_HOUR_END:
+                with db() as conn:
+                    r = conn.execute(
+                        "SELECT seq, ts FROM messages WHERE char_id=? ORDER BY seq DESC LIMIT 1",
+                        (GROUP_CHAR_ID,)).fetchone()
+                if r is not None:
+                    last_ts = float(r["ts"] or 0)
+                    if now - last_ts > GROUP_IDLE_SEC:
+                        awake = [c for c in CHARS if not _is_asleep(c)]
+                        if awake:
+                            starter = random.choice(awake)
+                            print(f"[chatapp] group: idle trigger -> {starter}", flush=True)
+                            await _group_round({"kind": "idle", "user_seq": 0,
+                                                "mentions": [], "starter": starter})
+        except Exception as e:
+            print(f"[chatapp] group: idle loop error: {e}", flush=True)
+        await asyncio.sleep(60.0)
+
+
+async def _group_new():
+    """S1 G: 群版/new: 五角色群agent记忆重置+水位归零(下轮重放热身)+灰行插入"""
+    ts = time.time()
+    for c in CHARS:
+        try:
+            await asyncio.to_thread(_reset_agent_memory, c, GROUP_SERVICES)
+        except Exception as e:
+            print(f"[chatapp] group: {c}: reset memory error: {e}", flush=True)
+        GROUP_WATERMARKS[c] = 0
+        svc = GROUP_SERVICES.get(c)
+        if svc is not None:
+            try:
+                svc._group_warmed = False
+            except Exception:
+                pass
+    seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "assistant", "text",
+                                  "（群聊记忆已重置）", None,
+                                  {"mode": "group", "system": True})
+    print("[chatapp] group: /new reset all group memories", flush=True)
+    return seq, ts
 
 
 # ---------------- worker(jobs表驱动, 每角色一个串行worker) ----------------
@@ -453,19 +904,31 @@ def _scrub_agent_history(char, svc):
         print(f"[chatapp] {char}: CoT洗史{n}块", flush=True)
 
 
-def _reset_agent_memory(char):
-    """切片7: /new 指令重置角色内存会话史"""
-    svc = SERVICES.get(char)
+def _reset_agent_memory(char, pool=None):
+    """切片7: /new 指令重置角色内存会话史 (S1: pool默认SERVICES; 群版传GROUP_SERVICES)"""
+    pool = SERVICES if pool is None else pool
+    is_group = pool is GROUP_SERVICES
+    svc = pool.get(char)
     if not svc or not svc.agent:
         return False
     try:
         hist = svc.agent.llmclient.backend.history
         if isinstance(hist, list):
             hist.clear()
-            print(f"[chatapp] {char}: agent memory cleared via /new", flush=True)
+            if is_group:
+                try:
+                    svc._group_warmed = False
+                except Exception:
+                    pass
+                print(f"[chatapp] group: {char}: agent memory cleared via /new", flush=True)
+            else:
+                print(f"[chatapp] {char}: agent memory cleared via /new", flush=True)
             return True
     except Exception as e:
-        print(f"[chatapp] {char}: reset agent memory error: {e}", flush=True)
+        if is_group:
+            print(f"[chatapp] group: {char}: reset agent memory error: {e}", flush=True)
+        else:
+            print(f"[chatapp] {char}: reset agent memory error: {e}", flush=True)
     return False
 
 
@@ -1871,6 +2334,7 @@ async def _startup():
         asyncio.create_task(_char_worker(c))
     asyncio.create_task(_bg_gc_loop())
     asyncio.create_task(_proactive_loop())   # 1027: 主动消息改道Chat
+    asyncio.create_task(_group_idle_loop())   # S1: 群聊2h静默触发
 
 
 # ---------------- API ----------------
@@ -2177,8 +2641,25 @@ async def post_msg(request: Request):
         return _err(400, "请求体须为JSON对象")
     char = str(body.get("char_id") or "").strip()
     text = str(body.get("text") or "").strip()
-    if char not in CHARS:
+    if char not in CHARS and char != GROUP_CHAR_ID:
         return _err(400, f"char_id须为: {','.join(CHARS)}")
+    if char == GROUP_CHAR_ID:
+        # S1 E-1: 群分支: 不写jobs表/不调用_wake; 插入用户行后开群轮(或群版/new)
+        if not text:
+            return _err(400, "text不能为空")
+        if len(text) > 4000:
+            return _err(400, "text过长(>4000)")
+        if text.lower() == "/new":
+            seq, ts = await _group_new()
+            return JSONResponse({"ok": True, "is_new": True, "seq": seq, "ts": ts}, status_code=200)
+        mentions = _parse_group_mentions(text)
+        if _GROUP_AT_ALL_RE.search(text):   # @all=全员醒着者入选
+            mentions = [c for c in mentions if not _is_asleep(c)]
+        seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "user", "text", text,
+                                      None, {"mode": "group", "speaker": "小墨"})
+        ts = time.time()
+        asyncio.create_task(_group_round({"kind": "user", "user_seq": seq, "mentions": mentions}))
+        return JSONResponse({"seq": seq, "ts": ts}, status_code=202)
     image_seqs = body.get("image_seqs")
     if image_seqs is None:
         image_seqs = []
@@ -2275,7 +2756,7 @@ async def post_msg(request: Request):
 
 @app.get("/api/poll")
 def poll(char_id: str = "", since: int = 0, full: int = 0):
-    if char_id not in CHARS:
+    if char_id not in CHARS and char_id != GROUP_CHAR_ID:
         return _err(400, f"char_id须为: {','.join(CHARS)}")
     with db() as conn:
         if full:
@@ -2301,6 +2782,12 @@ def poll(char_id: str = "", since: int = 0, full: int = 0):
                              "error": m["error"] if isinstance(m["error"], str) else ""})
     return {"msgs": [_msg_dict(r) for r in rows], "typing": _is_typing(char_id),
             "err_seqs": errs}   # 审计P0-1: 实时会话失败红!pill同步源
+
+
+@app.get("/api/group/typing")
+def group_typing():
+    """S1 H: 当前群轮进行中角色列表(内存态)"""
+    return {"typing": list(GROUP_TYPING.keys())}
 
 
 @app.get("/api/history")
@@ -2657,13 +3144,14 @@ async def retry_msg(request: Request):
 
 
 @app.get("/api/worldbook")
-def worldbook_get():
-    """M2: 世界书(五角色共享一份)"""
-    return {"worldbook": get_worldbook()}
+def worldbook_get(scope: str = ""):
+    """M2: 世界书(五角色共享一份); S1: scope=group读群世界书(缺省=私聊)"""
+    key = GROUP_WORLDBOOK_KEY if scope == "group" else WORLDBOOK_KEY
+    return {"worldbook": get_worldbook(key)}
 
 
 @app.put("/api/worldbook")
-async def worldbook_put(request: Request):
+async def worldbook_put(request: Request, scope: str = ""):
     try:
         body = await request.json()
     except Exception:
@@ -2671,9 +3159,13 @@ async def worldbook_put(request: Request):
     if not isinstance(body, dict) or "worldbook" not in body or not isinstance(body["worldbook"], str):
         return _err(400, "body须为 {\"worldbook\": 文本}(空串=清空,须显式传键)")
     text = body["worldbook"]
-    await asyncio.to_thread(set_worldbook, text)
+    key = GROUP_WORLDBOOK_KEY if scope == "group" else WORLDBOOK_KEY
+    await asyncio.to_thread(set_worldbook, text, key)
     updated = await asyncio.to_thread(_hot_update_worldbook)
-    print(f"[chatapp] worldbook已保存({len(text)}字), 热更新{updated}个agent", flush=True)
+    if scope == "group":
+        print(f"[chatapp] group: worldbook已保存({len(text)}字), 热更新{updated}个agent", flush=True)
+    else:
+        print(f"[chatapp] worldbook已保存({len(text)}字), 热更新{updated}个agent", flush=True)
     return {"ok": True, "updated_agents": updated}
 
 

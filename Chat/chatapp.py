@@ -343,6 +343,10 @@ GROUP_TRIGGER_NORMAL = ("[群聊轮次] 以上是家园群聊新消息。你是{
 GROUP_TRIGGER_IDLE = ("[群聊轮次] 群里安静了一阵。你是{name}，正在群里。请以你的口吻自然地开个头，"
                       "发一条群聊消息（80字内），只输出消息正文：可以接之前的话题、回应小墨、或自然开启新话题。不要代替其他角色说话，不要旁白。")
 GROUP_TRIGGER_SLEEP_SUFFIX = "（你正在睡觉被@，迷糊中，可以简短含糊回应后表示要继续睡）（限30字内）"
+# S5 B2: 群聊媒体提示(群轮任务尾注; 私聊MEDIA_HINTS已随CharService注入group agent, 此处补群场景约束)
+GROUP_MEDIA_HINT = ("[群聊媒体·可选] 群里也可以像私聊一样用 char_media.py 发图片或语音"
+                    "(命令末尾带 --char={char}); 情境自然才用, 不要每条都发; "
+                    "工具输出的[FILE:绝对路径]单独放一行原样写进回复, 其余照常写群聊正文。")
 
 _GROUP_NAME_TO_CHAR = {v: k for k, v in CHAR_NAMES.items()}
 _GROUP_MENTION_RE = re.compile(
@@ -389,14 +393,15 @@ def _group_fetch_new_rows(wm, limit=40):
     """S1 D-2: 取群转录seq>水位, 最近limit条, 返回seq升序"""
     with db() as conn:
         rows = conn.execute(
-            "SELECT seq, role, content, meta FROM messages WHERE char_id=? AND seq>? "
+            "SELECT seq, role, kind, content, media_path, meta FROM messages WHERE char_id=? AND seq>? "
             "ORDER BY seq DESC LIMIT ?",
             (GROUP_CHAR_ID, int(wm or 0), int(limit))).fetchall()
     return list(rows)[::-1]
 
 
 def _group_transcript_lines(rows):
-    """S1 D-2: 群行->'名字: 内容'(小墨/CHAR_NAMES[speaker]); 每条≤120字; system灰行跳过"""
+    """S1 D-2: 群行->'名字: 内容'(小墨/CHAR_NAMES[speaker]); 每条≤120字; system灰行跳过;
+    S5 B1: 媒体行按kind渲染为(图片)/(语音), 对齐私聊媒体格式"""
     lines = []
     for r in rows:
         try:
@@ -405,9 +410,18 @@ def _group_transcript_lines(rows):
             meta = {}
         if not isinstance(meta, dict):
             meta = {}
-        if meta.get("system"):
+        if meta.get("system") or r["role"] == "system":
             continue
-        text = _side_intel_clean(r["content"], 120)
+        try:
+            kind = r["kind"]
+        except Exception:
+            kind = "text"
+        if kind in ("image_in", "image_out"):
+            text = "(图片)"
+        elif kind == "voice":
+            text = "(语音)"
+        else:
+            text = _side_intel_clean(r["content"], 120)
         if not text:
             continue
         if r["role"] == "user":
@@ -417,6 +431,53 @@ def _group_transcript_lines(rows):
             name = CHAR_NAMES.get(sp, sp or "群聊")
         lines.append(f"{name}: {text}")
     return lines
+
+
+def _group_image_paths(image_seqs):
+    """S5 B1: 群触发图片seq→本地文件绝对路径列表(原生直读, 照私聊_job_image_paths);
+    只认group/user/image_in归属行, 顺手写meta.vision供前端徽标; fail-open返回已找到部分"""
+    seqs = []
+    for x in (image_seqs or []):
+        try:
+            n = int(x)
+        except Exception:
+            continue
+        if n > 0 and n not in seqs:
+            seqs.append(n)
+    out = []
+    if not seqs:
+        return out
+    with db() as conn:
+        q = ",".join("?" * len(seqs))
+        rows = conn.execute(
+            "SELECT * FROM messages WHERE seq IN (%s) AND char_id=? AND role='user' "
+            "AND kind='image_in'" % q, seqs + [GROUP_CHAR_ID]).fetchall()
+    by_seq = {int(r["seq"]): r for r in rows}
+    for s in seqs:
+        r = by_seq.get(s)
+        if r is None:
+            continue
+        fp = _media_fp(r["media_path"])
+        if not os.path.isfile(fp):
+            print(f"[chatapp] group: image_in缺文件 {fp}", flush=True)
+            continue
+        out.append(fp)
+        try:   # 同_job_image_paths: 只更新vision键
+            with db() as conn:
+                old = conn.execute("SELECT meta FROM messages WHERE seq=?",
+                                   (r["seq"],)).fetchone()
+                try:
+                    meta = json.loads(old["meta"]) if old and old["meta"] else {}
+                except Exception:
+                    meta = {}
+                if not isinstance(meta, dict):
+                    meta = {}
+                meta["vision"] = "(原生直读)"
+                conn.execute("UPDATE messages SET meta=? WHERE seq=?",
+                             (json.dumps(meta, ensure_ascii=False), r["seq"]))
+        except Exception:
+            pass
+    return out
 
 
 def _group_warmup(char, svc):
@@ -551,7 +612,7 @@ def _group_pick_speakers(trigger, now=None):
     return speakers
 
 
-async def _group_gen_one(char, kind, starter, user_text, trigger_summary, round_epoch=None):
+async def _group_gen_one(char, kind, starter, user_text, trigger_summary, round_epoch=None, images=None):
     """S1 D-2: 单个群角色生成(照_proactive_once管线, 不走jobs表); 失败raise由编排器跳过"""
     svc = _svc_group(char)
     agent = await asyncio.to_thread(svc.get_agent)
@@ -568,6 +629,8 @@ async def _group_gen_one(char, kind, starter, user_text, trigger_summary, round_
     instruction = base.format(name=CHAR_NAMES.get(char, char))
     if _is_asleep(char):
         instruction += GROUP_TRIGGER_SLEEP_SUFFIX
+    else:   # S5 B2: 群聊媒体可用性对齐私聊(适度约束; 睡着角色不提示发媒体)
+        instruction += "\n" + GROUP_MEDIA_HINT.format(char=char)
     recall_query = user_text if (kind == "user" and user_text) else instruction
     try:
         mem = await asyncio.to_thread(svc.ctx.recall, query=recall_query)
@@ -588,7 +651,10 @@ async def _group_gen_one(char, kind, starter, user_text, trigger_summary, round_
         segments.append("[群聊新消息]\n" + "\n".join(lines))
     segments.append(instruction)
     task_text = "\n\n".join(segments)
-    dq = agent.put_task(task_text, source=SERVICE_SOURCE)
+    if images:   # S5 B1: 对齐私聊用户发图任务文本
+        task_text += f"\n\n[用户发图×{len(images)}, 图片已附在本条消息中]"
+    dq = agent.put_task(f"{FILE_HINT}\n\n{task_text}", source=SERVICE_SOURCE,
+                        images=(images or None))
     start = time.time()
     raw = None
     while True:
@@ -620,19 +686,32 @@ async def _group_gen_one(char, kind, starter, user_text, trigger_summary, round_
         raw = raw[:t_i]
     _s6 = _scrub_cot(_LLM_RUNNING_RE.sub("", _FILE_TAG_RE.sub("", raw)))
     final = build_done_text(_s6).strip() if _s6.strip() else ""
-    if not final:
-        raise RuntimeError("产出为空")
     if round_epoch is not None and GROUP_ROUND_EPOCH != round_epoch:
         # S2-W4fix(漏窗A): 生成期间发生/new, 迟到产物丢弃(不入库/不写水位/不ingest)
         print(f"[chatapp] group: epoch changed, discard late output {char}", flush=True)
         return None, 0
-    seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "assistant", "text", final,
-                                  None, {"mode": "group", "speaker": char})
-    GROUP_WATERMARKS[char] = seq
+    # S5 B2: 文本行先入(去掉[FILE:]占位), 再发群版媒体行(语音/图片, meta带speaker)
+    seq = 0
+    if final:
+        seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "assistant", "text", final,
+                                      None, {"mode": "group", "speaker": char})
+    mnote, media_seq = "", 0
     try:
-        await asyncio.to_thread(svc.ctx.ingest, GROUP_INTEL_USER_ID, trigger_summary, final)
+        mnote, media_seq = await asyncio.to_thread(_emit_reply_media_group, char, raw, start - 2)
     except Exception as e:
-        print(f"[chatapp] group: {char}: ingest failed: {e}", flush=True)
+        print(f"[chatapp] group: {char}: 媒体行产出失败: {e}", flush=True)
+    seq = max(seq, media_seq)
+    if media_seq and not final:
+        print(f"[chatapp] group: {char}: 回复含媒体行({media_seq}), 无文本正文", flush=True)
+    if not final and not mnote and not seq:
+        raise RuntimeError("产出为空")
+    GROUP_WATERMARKS[char] = seq
+    ingest_reply = (f"{final}\n{mnote}" if (final and mnote) else (final or mnote))
+    if ingest_reply.strip():
+        try:
+            await asyncio.to_thread(svc.ctx.ingest, GROUP_INTEL_USER_ID, trigger_summary, ingest_reply)
+        except Exception as e:
+            print(f"[chatapp] group: {char}: ingest failed: {e}", flush=True)
     return final, seq
 
 
@@ -654,6 +733,16 @@ async def _group_round_run(trigger, epoch=None):
             print(f"[chatapp] group: fetch trigger msg failed: {e}", flush=True)
     trigger_summary = (_side_intel_clean(user_text, 200)
                        if (kind == "user" and user_text) else "（群聊静默主动开场）")
+    image_seqs = trigger.get("image_seqs") or []
+    images = []
+    if image_seqs:   # S5 B1: 触发消息附带的用户图片→本地路径(原生直读), 传给本轮各角色
+        try:
+            images = await asyncio.to_thread(_group_image_paths, image_seqs)
+        except Exception as e:
+            print(f"[chatapp] group: image load failed: {e}", flush=True)
+            images = []
+    if images:
+        trigger_summary = (trigger_summary + f"\n[用户发图×{len(images)}]").strip()
     speakers = _group_pick_speakers(trigger)
     if not speakers:
         print(f"[chatapp] group: round skipped, no speakers trigger={kind}", flush=True)
@@ -678,7 +767,7 @@ async def _group_round_run(trigger, epoch=None):
         attempted.add(char)
         try:
             final, _seq = await _group_gen_one(char, kind, starter, user_text, trigger_summary,
-                                               round_epoch=epoch)
+                                               round_epoch=epoch, images=images)
         except Exception as e:
             print(f"[chatapp] group: {char}: skipped ({e})", flush=True)
             GROUP_TYPING.pop(char, None)
@@ -1293,6 +1382,105 @@ def _emit_reply_media(char, raw, t0):
         if n:
             notes.append(n)
     return " ".join(dict.fromkeys(notes))
+
+
+# ---------------- S5 B2: 群聊角色媒体(语音/图片)行搬运(私聊链群版, 私聊原函数不动) ----------------
+_GEN_CURSOR_GROUP = {}   # S5: group gen_log兜底游标(与私聊_GEN_CURSOR隔离, 防同角色双池串去重)
+
+
+def _emit_media_row_group(char, src, desc=""):
+    """S5 B2: 群版_emit_media_row — 产物行落GROUP_CHAR_ID, meta带mode=group+speaker=char;
+    返回(宫殿注记, 行seq); 无效产物返回('', 0)"""
+    p, low = str(src), str(src).lower()
+    if low.endswith(".opus"):
+        url, dur = _opus_to_m4a(p)
+        if url:
+            seq = _insert_msg(GROUP_CHAR_ID, "assistant", "voice", "(语音)", media_path=url,
+                              meta={"mode": "group", "speaker": char, "dur": dur,
+                                    "src": os.path.basename(p)})
+            return "[发过语音]", seq
+        seq = _insert_msg(GROUP_CHAR_ID, "system", "system", "(一条语音转码失败, 内容丢失)",
+                          None, {"mode": "group", "speaker": char, "system": True})
+        return "", seq
+    if low.endswith(_IMG_EXT):
+        try:
+            os.makedirs(OUT_DIR, exist_ok=True)
+            name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}{os.path.splitext(p)[1].lower()}"
+            shutil.copy2(p, os.path.join(OUT_DIR, name))
+            meta = {"mode": "group", "speaker": char}
+            if desc:
+                meta["desc"] = desc[:80]
+            seq = _insert_msg(GROUP_CHAR_ID, "assistant", "image_out", "[图片]",
+                              media_path=f"/media/out/{name}", meta=meta)
+            return (f"[发过图:{desc[:60]}]" if desc else "[发过图]"), seq
+        except Exception as e:
+            print(f"[chatapp] group: 发图搬运失败: {e}", flush=True)
+    return "", 0
+
+
+def _scan_gen_log_group(char, t0, got):
+    """S5 B2: 群版_scan_gen_log兜底 — 独立游标_GEN_CURSOR_GROUP; 逻辑照私聊版(窗口120行/ts升序/容错)"""
+    out = []
+    try:
+        if not os.path.exists(GEN_LOG):
+            return out
+        t_start = max(float(t0), _GEN_CURSOR_GROUP.get(char, float(t0)))
+        with open(GEN_LOG, encoding="utf-8") as f:
+            lines = f.readlines()[-120:]
+        hit = []
+        for ln in lines:
+            try:
+                r = json.loads(ln.strip())
+            except Exception:
+                continue
+            if r.get("char") != char:
+                continue
+            try:
+                ts = float(r.get("ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ts < t_start:
+                continue
+            p = r.get("path") or ""
+            if p and os.path.isabs(p) and os.path.exists(p) and p not in got:
+                got.add(p)
+                hit.append((ts, p, str(r.get("desc") or "")))
+        for ts, p, desc in sorted(hit, key=lambda x: x[0]):
+            _GEN_CURSOR_GROUP[char] = max(_GEN_CURSOR_GROUP.get(char, 0.0), ts)
+            out.append((p, desc))
+        _GEN_CURSOR_GROUP[char] = max(_GEN_CURSOR_GROUP.get(char, 0.0), time.time())
+    except Exception as e:
+        print(f"[chatapp] group: gen_log扫描失败: {e}", flush=True)
+    return out
+
+
+def _emit_reply_media_group(char, raw, t0):
+    """S5 B2: 群版_emit_reply_media — [FILE:]提取+gen_log兜底→群媒体行(硬上限4条);
+    返回(去重宫殿注记串, 最后插入媒体行seq)"""
+    got = set()
+    for f in _extract_files(raw):
+        f = f.strip()
+        if f:
+            got.add(f)
+    notes = []
+    last_seq = 0
+    for f in sorted(got)[:4]:
+        if os.path.isabs(f) and os.path.exists(f):
+            n, s = _emit_media_row_group(char, f)
+            if s:
+                last_seq = max(last_seq, s)
+            if n:
+                notes.append(n)
+    for p, desc in _scan_gen_log_group(char, t0, got):
+        if len(notes) >= 4:
+            print(f"[chatapp] group: 媒体行超4条截断 char={char}", flush=True)
+            break
+        n, s = _emit_media_row_group(char, p, desc)
+        if s:
+            last_seq = max(last_seq, s)
+        if n:
+            notes.append(n)
+    return " ".join(dict.fromkeys(notes)), last_seq
 
 
 # --- 1103-B(假图幻觉兜底): 模型手写[FILE:假路径]但从未真正调char_media.py(沈星回案)
@@ -2619,7 +2807,7 @@ async def upload_image(request: Request):
         return _err(400, "请求体须为multipart/form-data")
     _t0 = time.time()   # 切片13: 上传耗时观测
     char = str(form.get("char_id") or "").strip()
-    if char not in CHARS:
+    if char not in CHARS and char != GROUP_CHAR_ID:   # S5: 群聊上传图片(行归属group/user/image_in)
         return _err(400, f"char_id须为: {','.join(CHARS)}")
     if len(raw) > 15 * 1024 * 1024:
         return _err(400, "图片过大(>15MB)")
@@ -2656,7 +2844,8 @@ async def upload_image(request: Request):
         with open(os.path.join(MEDIA_DIR, "in", name), "wb") as w:
             w.write(raw)
         url = f"/media/in/{name}"
-        return _insert_msg(char, "user", "image_in", "[图片]", media_path=url), url
+        meta = {"mode": "group", "speaker": "小墨"} if char == GROUP_CHAR_ID else None   # S5: 私聊meta保持None
+        return _insert_msg(char, "user", "image_in", "[图片]", media_path=url, meta=meta), url
     seq, url = await asyncio.to_thread(_store_img)
     print(f"[upload] {char} seq={seq} {len(raw)}B {time.time()-_t0:.2f}s {ext}", flush=True)
     return {"seq": seq, "media_path": url}
@@ -2672,7 +2861,7 @@ async def att_del(request: Request):
     body = body if isinstance(body, dict) else {}
     char = str(body.get("char_id") or "").strip()
     seq = body.get("seq")
-    if char not in CHARS or not str(seq).strip().isdigit():
+    if (char not in CHARS and char != GROUP_CHAR_ID) or not str(seq).strip().isdigit():
         return _err(400, "参数不合法")
     def _del():
         with db() as conn:
@@ -2769,25 +2958,47 @@ async def post_msg(request: Request):
         return _err(400, f"char_id须为: {','.join(CHARS)}")
     if char == GROUP_CHAR_ID:
         # S1 E-1: 群分支: 不写jobs表/不调用_wake; 插入用户行后开群轮(或群版/new)
-        if not text:
+        # S5 B1: 群分支同样支持图片(image_seqs): 上传行归属group/user/image_in, M3归属校验照搬
+        image_seqs = body.get("image_seqs")
+        if image_seqs is None:
+            image_seqs = []
+        if not isinstance(image_seqs, list):
+            return _err(400, "image_seqs须为数组")
+        image_seqs = list(dict.fromkeys(   # P2-4: 去重保序
+            int(s) for s in image_seqs if str(s).strip().isdigit()))[:3]
+        if not text and not image_seqs:
             return _err(400, "text不能为空")
         if len(text) > 4000:
             return _err(400, "text过长(>4000)")
-        if text.lower() == "/new":
+        if text.lower() == "/new" and not image_seqs:
             seq, ts = await _group_new()
             return JSONResponse({"ok": True, "is_new": True, "seq": seq, "ts": ts}, status_code=200)
-        at_all = bool(_GROUP_AT_ALL_RE.search(text))
+        if image_seqs:   # S5 M3: 校验图片归属(group/user/image_in行), 防跨角色串图
+            with db() as conn:
+                q = ",".join("?" * len(image_seqs))
+                rows = conn.execute(
+                    "SELECT seq FROM messages WHERE seq IN (%s) AND char_id=? "
+                    "AND role='user' AND kind='image_in'" % q,
+                    image_seqs + [GROUP_CHAR_ID]).fetchall()
+            if len(rows) != len(set(image_seqs)):
+                return _err(400, "image_seqs含无效或非本群的图片")
+        at_all = bool(_GROUP_AT_ALL_RE.search(text)) if text else False
         # S2-W1fix: 先剥掉@all再解析显式@(睡着者保留走迷糊), 再并入醒着全员(去重) —— 防纯@all拉起睡着者
         mentions = _parse_group_mentions(_GROUP_AT_ALL_RE.sub(" ", text) if at_all else text)
         if at_all:
             for c in CHARS:
                 if not _is_asleep(c) and c not in mentions:
                     mentions.append(c)
-        seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "user", "text", text,
-                                      None, {"mode": "group", "speaker": "小墨"})
+        seq = 0
+        if text:
+            seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "user", "text", text,
+                                          None, {"mode": "group", "speaker": "小墨"})
+        elif image_seqs:   # 纯图片消息: 不额外插占位文本行, 以最后一张已归属图片行作触发锚
+            seq = image_seqs[-1]
         ts = time.time()
         # S2-W4fix(漏窗B): 创建时快照epoch, 锁内校验期间/new则整轮放弃
         asyncio.create_task(_group_round({"kind": "user", "user_seq": seq, "mentions": mentions,
+                                          "image_seqs": image_seqs,
                                           "epoch_hint": GROUP_ROUND_EPOCH}))
         return JSONResponse({"seq": seq, "ts": ts}, status_code=202)
     image_seqs = body.get("image_seqs")

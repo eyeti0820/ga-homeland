@@ -367,6 +367,36 @@ html.keyboard-open #inputBar{padding-bottom:8px}
   box-shadow:inset 0 1px 2px rgba(37,34,31,.06);transition:border-color .15s ease,box-shadow .15s ease}
 #groupMsgInput:focus{border-color:rgba(94,124,106,.5);box-shadow:0 0 0 3px rgba(205,227,214,.55),inset 0 1px 2px rgba(37,34,31,.05)}
 #groupMsgInput:empty::before{content:'说点什么…';color:#6A6156;pointer-events:none}
+/* S5: 群聊图片上传(复用私聊 /api/upload + /api/att_del, 视觉沿用群屏玻璃+薄荷体系) */
+#groupPlusBtn{flex:none;width:42px;height:42px;padding:0;border-radius:16px;display:inline-flex;align-items:center;justify-content:center;
+  color:#4A4239;cursor:pointer;font-family:inherit;
+  background:rgba(255,255,255,.74);border:1px solid rgba(94,124,106,.26);
+  box-shadow:0 2px 4px rgba(37,34,31,.08),inset 0 1px 0 rgba(255,255,255,.6);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  transition:transform .12s ease,background-color .15s ease}
+#groupPlusBtn:active{transform:scale(.94);background:#D8EDE0}
+#groupPlusBtn:disabled{opacity:.5;cursor:default}
+#groupPlusBtn:focus-visible,#groupSendBtn:focus-visible,#groupMsgInput:focus-visible{outline:2px solid #6E9C85;outline-offset:2px}
+#groupAttBar{display:none;flex:none;flex-wrap:wrap;gap:8px;padding:8px 12px 0;
+  background:rgba(255,255,255,.58);border-top:1px solid rgba(94,124,106,.14);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+#groupAttBar .gatt{position:relative;width:54px;height:54px}
+#groupAttBar .gatt img{width:100%;height:100%;object-fit:cover;border-radius:12px;display:block;
+  border:1px solid rgba(94,124,106,.22);box-shadow:0 2px 5px rgba(37,34,31,.12);cursor:zoom-in}
+#groupAttBar .gatt .x{position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;
+  background:rgba(37,34,31,.78);color:#FFF9F0;font-size:12px;line-height:18px;text-align:center;cursor:pointer;
+  border:1px solid rgba(255,255,255,.7);box-shadow:0 1px 3px rgba(37,34,31,.25);padding:0;font-family:inherit}
+#groupAttBar .gatt .x:focus-visible{outline:2px solid #6E9C85;outline-offset:2px}
+/* S5: 群媒体气泡(图片/语音) — 纸感气泡内嵌私聊同款组件 */
+#groupScreen .g-bubble.g-media{padding:4px;line-height:0}
+#groupScreen .g-bubble.g-media img.pic{display:block;max-width:200px;max-height:260px;width:auto;height:auto;
+  border-radius:15px;cursor:zoom-in;object-fit:cover}
+#groupScreen .g-cap{font-size:11px;line-height:1.2;color:var(--g-ink70,#4A4239);padding:0 4px}
+#groupScreen .g-bubble.audio{display:flex;align-items:center;gap:10px;min-width:170px;width:min(240px,72vw);padding:10px 14px;line-height:1.2}
+#groupScreen .g-bubble.audio .vbtn{background:var(--g-ink,#3B2F22);color:var(--g-hl,#F7F2E8);padding:0;font-family:inherit}
+#groupScreen .g-bubble.audio .vtrack{background:var(--g-deep-a,rgba(203,191,169,.36))}
+#groupScreen .g-bubble.audio .vfill{background:var(--g-ink,#3B2F22);opacity:.72}
+#groupScreen .g-bubble.audio .vdur{color:var(--g-ink,#3B2F22)}
 #groupSendBtn{flex:none;min-height:42px;border:none;border-radius:16px;color:#274A39;font-size:15px;font-weight:600;letter-spacing:1px;
   padding:10px 16px;cursor:pointer;font-family:inherit;
   background:linear-gradient(180deg,#D9EEE2,#CBE2D5);
@@ -455,8 +485,8 @@ html.keyboard-open #groupInputBar{padding-bottom:8px}
       <button id="sendBtn" onclick="sendMsg()">发送</button>
     </div>
     <input type="file" id="fileInput" accept="image/*" multiple style="display:none" onchange="onPicked(this)">
-    <div id="imgOverlay" onclick="this.style.display='none'"><img id="imgBig" alt=""></div>
   </div>
+  <div id="imgOverlay" onclick="this.style.display='none'"><img id="imgBig" alt=""></div>
   <div id="groupScreen">
     <div id="groupHeader">
       <div id="groupBackBtn" onclick="closeGroupChat()" aria-label="返回">‹</div>
@@ -469,10 +499,13 @@ html.keyboard-open #groupInputBar{padding-bottom:8px}
     <div id="groupTyping"><span id="groupTypingText"></span><span class="d">.</span><span class="d">.</span><span class="d">.</span></div>
     <div id="groupArea"></div>
     <div id="groupAtBar"></div>
+    <div id="groupAttBar" aria-live="polite"></div>
     <div id="groupInputBar">
+      <button id="groupPlusBtn" type="button" onclick="groupPickImg()" title="发图片" aria-label="发图片"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.2" y="5.2" width="17.6" height="13.6" rx="3.2"/><circle cx="8.4" cy="10.2" r="1.5"/><path d="M4.4 17.1l4.8-3.9 3.7 2.9 2.6-2 4.1 3"/></svg></button>
       <div id="groupMsgInput" contenteditable="plaintext-only" oninput="autoGrow(this)" onkeydown="inputKey(event)"></div>
       <button id="groupSendBtn" type="button" onclick="groupSend()">发送</button>
     </div>
+    <input type="file" id="groupFileInput" accept="image/*" multiple style="display:none" onchange="onGroupPicked(this)">
   </div>
   <div id="cfgScreen" onclick="if(event.target===this)closeCfg()">
     <div id="cfgPanel">
@@ -1012,10 +1045,10 @@ function compressImg(f){
     }catch(err){res([f,f.name])}
   });
 }
-async function uploadImg(f){
+async function uploadImg(f,charId){
   const [blob,name]=await compressImg(f);
   for(let i=0;i<2;i++){   /* 首传失败自动重试1次, 两败才toast */
-    const fd=new FormData();fd.append('char_id',activeChar);fd.append('file',blob,name);
+    const fd=new FormData();fd.append('char_id',charId||activeChar);fd.append('file',blob,name);
     try{return await api('/api/upload',{method:'POST',body:fd,headers:{}})}
     catch(e){if(i){toast('上传失败: '+e.message);return null}}
   }
@@ -1031,6 +1064,52 @@ async function onPicked(inp){
   }
 }
 function zoomImg(u){if(!u)return;$('imgBig').src=u;$('imgOverlay').style.display='flex'}
+/* ---------- S5: 群聊图片上传(复用 /api/upload + /api/att_del + 私聊压缩/预览/大图组件) ---------- */
+let groupPending=[];   /* 已上传待发 [{seq,media_path}] */
+function renderGroupAtt(){
+  const bar=$('groupAttBar');if(!bar)return;
+  bar.innerHTML='';
+  const on=groupPending.length>0;
+  bar.style.display=on?'flex':'none';
+  groupPending.forEach((p,i)=>{
+    const d=document.createElement('div');d.className='gatt';
+    const im=document.createElement('img');im.src=BASE+p.media_path;im.loading='lazy';im.alt='待发送图片';
+    im.onclick=()=>zoomImg(BASE+p.media_path);
+    const x=document.createElement('button');x.type='button';x.className='x';x.textContent='×';
+    x.setAttribute('aria-label','移除图片');x.onclick=()=>dropGroupAtt(i);
+    d.append(im,x);bar.appendChild(d);
+  });
+}
+function groupPickImg(){
+  if(activeChar!=='group')return;
+  const fi=$('groupFileInput');if(!fi)return;
+  fi.value='';fi.click();
+}
+async function dropGroupAtt(i){
+  const p=groupPending[i];if(!p)return;
+  groupPending.splice(i,1);renderGroupAtt();
+  if(p.seq){try{await api('/api/att_del',{method:'POST',body:JSON.stringify({char_id:'group',seq:p.seq})})}catch(e){}}
+}
+function clearGroupPending(){
+  const orphan=groupPending.slice();groupPending=[];renderGroupAtt();
+  orphan.forEach(p=>{if(p.seq)api('/api/att_del',{method:'POST',body:JSON.stringify({char_id:'group',seq:p.seq})}).catch(()=>{})});
+}
+async function onGroupPicked(inp){
+  if(activeChar!=='group')return;
+  const btn=$('groupPlusBtn');
+  for(const f of inp.files){
+    if(groupPending.length>=3){toast('一次最多带3张图');break}
+    if(!f.type.startsWith('image/')){toast('仅支持图片');continue}
+    if(btn)btn.disabled=true;
+    const r=await uploadImg(f,'group');
+    if(btn)btn.disabled=false;
+    if(r){
+      if(activeChar!=='group'){try{await api('/api/att_del',{method:'POST',body:JSON.stringify({char_id:'group',seq:r.seq})})}catch(e){}continue}
+      groupPending.push(r);renderGroupAtt();
+    }
+  }
+  inp.value='';
+}
 /* ---------- S3.1: 群聊前端 (DL MeetView 见面风: 六格拼贴/相亲相爱一家人/彩铅气泡/群世界书/群底图) ---------- */
 const GROUP_NAME='相亲相爱一家人';
 let groupSinceSeq=0,groupRendered=new Set(),groupFirstSeq=0,groupLastTsShown=0,groupLoading=false,groupLoadToken=0;
@@ -1066,8 +1145,8 @@ function groupCardInnerHtml(){
 }
 function groupPreviewFromMsg(m){
   if(!m)return;
-  const mt=groupMeta(m);
-  let text=String(m.content||'').replace(/\s+/g,' ').trim();
+  const mt=groupMeta(m),mk=groupMediaKind(m);
+  let text=mk==='voice'?'[语音]':(mk?'[图片]':String(m.content||'').replace(/\s+/g,' ').trim());
   if(!text)text='……';
   if(groupIsSystem(m))groupPreview=text;
   else if(m.role==='user')groupPreview='小墨：'+text;
@@ -1083,7 +1162,8 @@ async function refreshGroupMeta(){
       api(`/api/poll?char_id=group${groupMetaSeq?'&since='+groupMetaSeq:'&full=1'}`).catch(()=>null)
     ]);
     if(t&&Array.isArray(t.typing))groupTypingIds=t.typing.filter(id=>CMAP[id]);
-    const msgs=(r&&Array.isArray(r.msgs))?r.msgs:[];
+    const pendIds=new Set(groupPending.map(p=>p.seq));
+    const msgs=((r&&Array.isArray(r.msgs))?r.msgs:[]).filter(m=>!pendIds.has(m.seq));
     if(msgs.length){const last=msgs[msgs.length-1];groupPreviewFromMsg(last);groupMetaSeq=Math.max(groupMetaSeq||0,last.seq||0);}
     if(activeChar==='group')applyGroupTyping();
   }catch(e){}
@@ -1115,6 +1195,45 @@ function groupBubbleHtml(m){
   const av=user?groupUserAvatarHtml(44):(sp&&CMAP[sp]?avatarHtml(sp,44):'<div class="avatar" style="background:#CBBFA9;width:44px;height:44px;font-size:17px">群</div>');
   return `<div class="row g-row g-tone-${tone}${user?' user':''}" data-seq="${m.seq}"><div class="g-av">${av}</div><div class="g-body"><div class="g-name">${esc(name)}</div><div class="g-bubble">${esc(txt)}</div></div></div>`;
 }
+function groupMediaKind(m){
+  const k=m&&m.kind;
+  return (k==='image_in'||k==='image_out'||k==='voice')?k:'';
+}
+function groupMediaBubbleEl(m){   /* S5: 群媒体气泡(图片/语音), 名字/tone/头像沿用群text气泡speaker逻辑 */
+  const user=m.role==='user',sp=groupSpeaker(m),c=sp&&CMAP[sp]?CMAP[sp]:null,mt=groupMeta(m);
+  const name=user?'小墨':(c?c.name:(mt.speaker||'群成员'));
+  const tone=user?'user':(sp&&CMAP[sp]?sp:'fallback');
+  const av=user?groupUserAvatarHtml(44):(sp&&CMAP[sp]?avatarHtml(sp,44):'<div class="avatar" style="background:#CBBFA9;width:44px;height:44px;font-size:17px">群</div>');
+  const row=document.createElement('div');
+  row.className='row g-row g-tone-'+tone+(user?' user':'');
+  row.dataset.seq=m.seq;
+  row.innerHTML=`<div class="g-av">${av}</div><div class="g-body"><div class="g-name">${esc(name)}</div></div>`;
+  const body=row.querySelector('.g-body'),kind=groupMediaKind(m);
+  if(kind==='image_in'||kind==='image_out'){
+    const b=document.createElement('div');b.className='g-bubble g-media';
+    const im=document.createElement('img');im.className='pic';im.loading='lazy';im.alt='图片';
+    im.src=BASE+(m.media_path||'');
+    im.onclick=()=>zoomImg(BASE+m.media_path);
+    b.appendChild(im);body.appendChild(b);
+    if(mt.vision){const cap=document.createElement('div');cap.className='g-cap';cap.textContent='👁 已识图';body.appendChild(cap)}
+  }else if(kind==='voice'){
+    const b=document.createElement('div');b.className='g-bubble audio';
+    const au=document.createElement('audio');au.preload='metadata';au.src=BASE+(m.media_path||'');
+    const btn=document.createElement('button');btn.type='button';btn.className='vbtn';btn.textContent='▶';btn.setAttribute('aria-label','播放语音');
+    const trk=document.createElement('div');trk.className='vtrack';
+    const fill=document.createElement('div');fill.className='vfill';trk.appendChild(fill);
+    const dur=document.createElement('span');dur.className='vdur';dur.textContent=(mt.dur||0)+'"';
+    btn.onclick=()=>{ if(au.paused){document.querySelectorAll('audio').forEach(x=>{if(x!==au)x.pause()});au.play().catch(()=>{})} else au.pause() };
+    trk.onclick=e=>{const r=trk.getBoundingClientRect();if(au.duration){au.currentTime=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*au.duration}};
+    au.ontimeupdate=()=>{if(au.duration)fill.style.width=(au.currentTime/au.duration*100)+'%'};
+    au.onended=()=>{fill.style.width='0%';btn.textContent='▶';btn.setAttribute('aria-label','播放语音')};
+    au.onplay=()=>{btn.textContent='❚❚';btn.setAttribute('aria-label','暂停语音')};
+    au.onpause=()=>{btn.textContent='▶';btn.setAttribute('aria-label','播放语音')};
+    au.onloadedmetadata=()=>{if(isFinite(au.duration)&&au.duration>0)dur.textContent=Math.round(au.duration)+'"'};
+    b.appendChild(btn);b.appendChild(trk);b.appendChild(dur);b.appendChild(au);body.appendChild(b);
+  }
+  return row;
+}
 function groupAppend(m){
   if(!m||m.seq==null||groupRendered.has(m.seq))return false;
   const area=$('groupArea');if(!area)return false;
@@ -1122,7 +1241,8 @@ function groupAppend(m){
   const ts=Number(m.ts)||0;
   if(area.childElementCount===0){if(ts)area.insertAdjacentHTML('beforeend',`<div class="time-pill"><span>${fmtTime(ts)}</span></div>`)}
   else if(ts&&groupLastTsShown&&ts-groupLastTsShown>300)area.insertAdjacentHTML('beforeend',`<div class="time-pill"><span>${fmtTime(ts)}</span></div>`);
-  area.insertAdjacentHTML('beforeend',groupBubbleHtml(m));
+  if(groupMediaKind(m))area.appendChild(groupMediaBubbleEl(m));
+  else area.insertAdjacentHTML('beforeend',groupBubbleHtml(m));
   groupRendered.add(m.seq);
   if(ts)groupLastTsShown=ts;
   return true;
@@ -1138,7 +1258,8 @@ async function groupPoll(){
   try{
     const r=await api(`/api/poll?char_id=group&since=${groupSinceSeq||0}`);
     if(activeChar!=='group')return;
-    const msgs=(r&&Array.isArray(r.msgs))?r.msgs:[];
+    const pendIds=new Set(groupPending.map(p=>p.seq));   /* S5: 已上传未发送的图片行先不进气泡/预览 */
+    const msgs=((r&&Array.isArray(r.msgs))?r.msgs:[]).filter(m=>!pendIds.has(m.seq));
     if(msgs.length){
       const before=groupRendered.size;
       groupRender(msgs);
@@ -1156,6 +1277,7 @@ async function openGroupChat(){
   $('groupScreen').style.display='flex';
   applyBg('group');
   buildGroupChips();
+  groupPending=[];renderGroupAtt();
   $('groupArea').innerHTML='';groupRendered=new Set();groupSinceSeq=0;groupFirstSeq=0;groupLastTsShown=0;
   groupLoading=true;const token=++groupLoadToken;
   applyGroupTyping();
@@ -1177,6 +1299,7 @@ async function openGroupChat(){
 }
 function closeGroupChat(){
   if(activeChar!=='group')return;
+  clearGroupPending();
   groupLoadToken++;groupLoading=false;activeChar=null;
   $('groupScreen').style.display='none';$('listScreen').style.display='flex';
   refreshDigest();
@@ -1215,21 +1338,31 @@ async function groupSend(forced){
   if(activeChar!=='group'||sending)return;
   const el=$('groupMsgInput'),isForced=typeof forced==='string';
   const text=(isForced?forced:(el?el.innerText:'')).trim();
-  if(!text)return;
+  const imgs=isForced?[]:groupPending.slice();
+  if(!text&&!imgs.length)return;
   sending=true;const btn=$('groupSendBtn');if(btn)btn.disabled=true;
   try{
     /* 后端群分支实际路由为 POST /api/msg (handler post_msg), 与私聊同端点 */
-    const r=await api('/api/msg',{method:'POST',body:JSON.stringify({char_id:'group',text})});
+    const payload={char_id:'group',text:text};
+    if(imgs.length)payload.image_seqs=imgs.map(p=>p.seq);
+    const r=await api('/api/msg',{method:'POST',body:JSON.stringify(payload)});
     const ts=r.ts||Date.now()/1000;
-    const isNew=(text.toLowerCase()==='/new')||r.is_new===true;
-    let pm;
-    if(isNew)pm={seq:r.seq,role:'system',kind:'system',content:'（群聊记忆已重置）',ts:ts,meta:{mode:'group',system:true}};
-    else pm={seq:r.seq,role:'user',kind:'text',content:text,ts:ts,meta:{mode:'group',speaker:'小墨'}};
-    if(activeChar==='group'&&r.seq!=null){
-      groupAppend(pm);scrollGroupBottom();
-      groupPreviewFromMsg(pm);groupMetaSeq=Math.max(groupMetaSeq||0,r.seq||0);
+    const isNew=(r.is_new===true)||(text.toLowerCase()==='/new'&&!imgs.length);
+    if(activeChar==='group'){
+      if(isNew){
+        const pm={seq:r.seq,role:'system',kind:'system',content:'（群聊记忆已重置）',ts:ts,meta:{mode:'group',system:true}};
+        if(r.seq!=null){groupAppend(pm);scrollGroupBottom();groupPreviewFromMsg(pm);groupMetaSeq=Math.max(groupMetaSeq||0,r.seq||0)}
+      }else{
+        imgs.forEach(p=>groupAppend({seq:p.seq,role:'user',kind:'image_in',content:'[图片]',media_path:p.media_path,ts:ts,meta:{mode:'group',speaker:'小墨'}}));
+        let lastM=null;
+        if(text&&r.seq!=null){lastM={seq:r.seq,role:'user',kind:'text',content:text,ts:ts,meta:{mode:'group',speaker:'小墨'}};groupAppend(lastM)}
+        else if(imgs.length){const lp=imgs[imgs.length-1];lastM={seq:lp.seq,role:'user',kind:'image_in',content:'[图片]',media_path:lp.media_path,ts:ts,meta:{mode:'group',speaker:'小墨'}}}
+        if(lastM){scrollGroupBottom();groupPreviewFromMsg(lastM)}
+        groupMetaSeq=Math.max(groupMetaSeq||0,r.seq||0,...imgs.map(p=>p.seq||0));
+      }
+      if(!isForced&&el){el.innerHTML='';autoGrow(el)}
+      if(imgs.length){groupPending=[];renderGroupAtt()}
     }
-    if(!isForced&&el){el.innerHTML='';autoGrow(el)}
     setTimeout(()=>{if(activeChar==='group')groupTyping()},250);
     setTimeout(()=>{if(activeChar==='group')pollOnce()},450);
   }catch(e){toast('发送失败: '+e.message)}

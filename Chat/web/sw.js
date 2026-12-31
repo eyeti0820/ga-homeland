@@ -8,7 +8,7 @@
  *   媒体键剥query(?r=/?v=均无效); 字体包装css文件名固定,"换新文件名"仅对woff2子集成立.
  * install只预缓存壳: addAll('./icons/*')在/chat作用域落带前缀键, 与fetch的norm键不一致, 故图标/媒体首开自然落缓存.
  */
-const CACHE_V = 'chat-v1102c2';
+const CACHE_V = 'chat-v1231s5';
 const API = p => p.startsWith('/api/') || p.startsWith('/chat/api/');
 const MEDIA = p => p.startsWith('/media/') || p.startsWith('/chat/media/') || p.startsWith('/icons/') || p.startsWith('/chat/icons/');
 const norm = p => (p === '/chat' || p.startsWith('/chat/')) ? (p.slice(5) || '/') : p;   /* 剥前缀统一cache键 */

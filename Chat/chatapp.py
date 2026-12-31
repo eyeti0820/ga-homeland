@@ -2539,8 +2539,60 @@ def _side_intel_time_label(now=None):
     return f"{period}{lt.tm_hour:02d}:{lt.tm_min:02d}"
 
 
+def _side_intel_homegroup_line(now=None):
+    """1231私聊第四源: 家园内部群最近8条(24h内), 每条≤40字/总≤350字(照微信群口径);
+    预算不足保最新; system灰行跳过, 媒体行渲染(图片)/(语音); 失败/空返回''跳过"""
+    try:
+        now = time.time() if now is None else float(now)
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT role, kind, content, meta FROM messages WHERE char_id=? "
+                "AND role IN ('user','assistant') AND ts>=? ORDER BY seq DESC LIMIT 8",
+                (GROUP_CHAR_ID, now - 24 * 3600)).fetchall()
+        kept = []
+        total = 0
+        for r in rows:   # 新→旧累积, 超预算截旧保新
+            try:
+                meta = json.loads(r["meta"]) if r["meta"] else {}
+            except Exception:
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            if meta.get("system"):
+                continue
+            try:
+                kind = r["kind"]
+            except Exception:
+                kind = "text"
+            if kind in ("image_in", "image_out"):
+                text = "(图片)"
+            elif kind == "voice":
+                text = "(语音)"
+            else:
+                text = _side_intel_clean(r["content"], 40)
+            if not text:
+                continue
+            if r["role"] == "user":
+                name = "小墨"
+            else:
+                sp = str(meta.get("speaker") or "")
+                name = CHAR_NAMES.get(sp, sp or "群友")
+            it = f'{name}"{text}"'
+            add = len(it) + (2 if kept else 0)
+            if total + add > 350:
+                break
+            kept.append(it)
+            total += add
+        if not kept:
+            return ""
+        kept.reverse()   # 回时间升序
+        return f"家园群最近{len(kept)}条: " + ", ".join(kept)
+    except Exception:
+        return ""
+
+
 def _side_intel_line(char, now=None):
-    """旁路情报一行: App/群聊/朋友圈三源独立fail-open, 不回写任何记忆。"""
+    """旁路情报一行: App/微信群/家园群/朋友圈四源独立fail-open, 不回写任何记忆。"""
     parts = ["[旁路情报·不入记忆] " + _side_intel_time_label(now)]
     try:
         app_line = _side_intel_app_line()
@@ -2554,6 +2606,12 @@ def _side_intel_line(char, now=None):
         grp_line = ""
     if grp_line:
         parts.append(grp_line)
+    try:
+        home_line = _side_intel_homegroup_line()
+    except Exception:
+        home_line = ""
+    if home_line:
+        parts.append(home_line)
     try:
         mom_line = _side_intel_moment_line(char)
     except Exception:

@@ -572,17 +572,23 @@ function closeCtxMenu(){
 async function confirmDelMsg(){
   const seq=ctxMenuTargetSeq,src=ctxMenuSource;
   closeCtxMenu();
-  const cid=src==='meet'?meetChar:activeChar;
+  const cid=src==='meet'?meetChar:(src==='group'?'group':activeChar);
   if(!seq||!cid)return;
   if(!confirm('确定要删除这条消息吗？（会同时从记忆中移除）'))return;
   try{
-    const r=await api('/api/msg_del',{method:'POST',body:JSON.stringify({char_id:cid,seq:seq})});
+    const url=src==='group'?'/api/group/msg_del':'/api/msg_del';
+    const payload=src==='group'?{seq:seq}:{char_id:cid,seq:seq};   /* 1231: 群聊按seq删, 无char_id */
+    const r=await api(url,{method:'POST',body:JSON.stringify(payload)});
     if(r.ok){
       if(src==='meet'){   /* 1101: 见面屏分支——删paper内节点+防重渲 */
         document.querySelectorAll('#meetPaper [data-seq="'+seq+'"]').forEach(e=>e.remove());
         meetRendered.delete(seq);
         try{const k='chatapp_meet_snap_'+cid,msnap=localStorage.getItem(k);   /* 审计P1-1: 同步过滤快照, 防已删消息下次进面复活 */
           if(msnap)localStorage.setItem(k,JSON.stringify(JSON.parse(msnap).filter(m=>m.seq!==seq)))}catch(e){}
+      }else if(src==='group'){   /* 1231: 群聊分支——移除群气泡+释放渲染去重; 群无localStorage缓存 */
+        const row=document.querySelector('#groupArea .row[data-seq="'+seq+'"]');
+        if(row)row.remove();
+        groupRendered.delete(seq);
       }else{
       const row=document.querySelector(`#msgArea .row[data-seq="${seq}"]`);
       if(row)row.remove();
@@ -1241,8 +1247,16 @@ function groupAppend(m){
   const ts=Number(m.ts)||0;
   if(area.childElementCount===0){if(ts)area.insertAdjacentHTML('beforeend',`<div class="time-pill"><span>${fmtTime(ts)}</span></div>`)}
   else if(ts&&groupLastTsShown&&ts-groupLastTsShown>300)area.insertAdjacentHTML('beforeend',`<div class="time-pill"><span>${fmtTime(ts)}</span></div>`);
-  if(groupMediaKind(m))area.appendChild(groupMediaBubbleEl(m));
-  else area.insertAdjacentHTML('beforeend',groupBubbleHtml(m));
+  if(groupMediaKind(m)){
+    const el=groupMediaBubbleEl(m);area.appendChild(el);
+    if(!groupIsSystem(m))attachBubbleContextMenu(el,m.seq,'group');   /* 1231: 群媒体气泡长按删除 */
+  }else{
+    area.insertAdjacentHTML('beforeend',groupBubbleHtml(m));
+    if(!groupIsSystem(m)){   /* 1231: 群text气泡长按删除; g-sys系统行不挂菜单 */
+      const el=area.querySelector(`[data-seq="${m.seq}"]`);
+      if(el)attachBubbleContextMenu(el,m.seq,'group');
+    }
+  }
   groupRendered.add(m.seq);
   if(ts)groupLastTsShown=ts;
   return true;

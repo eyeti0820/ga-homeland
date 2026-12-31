@@ -343,6 +343,7 @@ GROUP_TRIGGER_NORMAL = ("[群聊轮次] 以上是家园群聊新消息。你是{
 GROUP_TRIGGER_IDLE = ("[群聊轮次] 群里安静了一阵。你是{name}，正在群里。请以你的口吻自然地开个头，"
                       "发一条群聊消息（80字内），只输出消息正文：可以接之前的话题、回应小墨、或自然开启新话题。不要代替其他角色说话，不要旁白。")
 GROUP_TRIGGER_SLEEP_SUFFIX = "（你正在睡觉被@，迷糊中，可以简短含糊回应后表示要继续睡）（限30字内）"
+GROUP_RETRY_BACKOFF_SEC = 3.0   # 1231任务①: 群空产出/瞬时错误重试1次退避(2-5s)
 # S5 B2: 群聊媒体提示(群轮任务尾注; 私聊MEDIA_HINTS已随CharService注入group agent, 此处补群场景约束)
 GROUP_MEDIA_HINT = ("[群聊媒体·可选] 群里也可以像私聊一样用 char_media.py 发图片或语音"
                     "(命令末尾带 --char={char}); 情境自然才用, 不要每条都发; "
@@ -612,8 +613,18 @@ def _group_pick_speakers(trigger, now=None):
     return speakers
 
 
+def _group_fallback_line(char, err=None):
+    """1231任务①: 群角色终败后的克制系统行兜底文案(CHAR_NAMES中文名; 前端g-sys灰条)"""
+    name = CHAR_NAMES.get(char, char)
+    if "产出为空" in str(err or ""):
+        return f"（{name}欲言又止…）"
+    return f"（{name}暂时没接上话…）"
+
+
 async def _group_gen_one(char, kind, starter, user_text, trigger_summary, round_epoch=None, images=None):
-    """S1 D-2: 单个群角色生成(照_proactive_once管线, 不走jobs表); 失败raise由编排器跳过"""
+    """S1 D-2: 单个群角色生成(照_proactive_once管线, 不走jobs表);
+    1231任务①: 空产出/瞬时错误(非TimeoutError)重试1次(退避GROUP_RETRY_BACKOFF_SEC, 重建put_task),
+    仍失败raise由编排器记skipped并插系统行兜底; 迟到产物仍过epoch检查丢弃"""
     svc = _svc_group(char)
     agent = await asyncio.to_thread(svc.get_agent)
     _refresh_schedule_overlay(agent, char)
@@ -653,66 +664,83 @@ async def _group_gen_one(char, kind, starter, user_text, trigger_summary, round_
     task_text = "\n\n".join(segments)
     if images:   # S5 B1: 对齐私聊用户发图任务文本
         task_text += f"\n\n[用户发图×{len(images)}, 图片已附在本条消息中]"
-    dq = agent.put_task(f"{FILE_HINT}\n\n{task_text}", source=SERVICE_SOURCE,
-                        images=(images or None))
-    start = time.time()
-    raw = None
-    while True:
+    task = f"{FILE_HINT}\n\n{task_text}"
+    for attempt in (1, 2):
+        if round_epoch is not None and GROUP_ROUND_EPOCH != round_epoch:
+            print(f"[chatapp] group: epoch changed, discard late output {char}", flush=True)
+            return None, 0
         try:
-            item = await asyncio.to_thread(dq.get, True, 1)
-        except Q.Empty:
-            item = None
-        if item and "done" in item:
-            raw = item.get("done", "") or ""
-            break
-        if time.time() - start > AGENT_TIMEOUT_SEC:
+            # 1231: 重试必须重建put_task新任务(同一task_text), 绝不复用旧dq
+            dq = agent.put_task(task, source=SERVICE_SOURCE, images=(images or None))
+            start = time.time()
+            raw = None
+            while True:
+                try:
+                    item = await asyncio.to_thread(dq.get, True, 1)
+                except Q.Empty:
+                    item = None
+                if item and "done" in item:
+                    raw = item.get("done", "") or ""
+                    break
+                if time.time() - start > AGENT_TIMEOUT_SEC:
+                    try:
+                        agent.abort()
+                    except Exception:
+                        pass
+                    raise TimeoutError(f"group agent超时({AGENT_TIMEOUT_SEC}s)已中止")
             try:
-                agent.abort()
-            except Exception:
-                pass
-            raise TimeoutError(f"group agent超时({AGENT_TIMEOUT_SEC}s)已中止")
-    try:
-        await asyncio.to_thread(_scrub_agent_history, char, svc)
-    except Exception as e:
-        print(f"[chatapp] group: {char}: CoT洗史失败: {e}", flush=True)
-    if _ERR_FENCE_RE.search(raw):
-        raise RuntimeError("agent内部错误围栏")
-    e_i = raw.find("!!!Error:")
-    if e_i >= 0:
-        detail = " ".join(raw[e_i + 9:e_i + 309].split())[:200]
-        raise RuntimeError(f"上游模型错误: {detail}")
-    t_i = raw.find("🛠️ Tool:")
-    if t_i >= 0:
-        raw = raw[:t_i]
-    _s6 = _scrub_cot(_LLM_RUNNING_RE.sub("", _FILE_TAG_RE.sub("", raw)))
-    final = build_done_text(_s6).strip() if _s6.strip() else ""
-    if round_epoch is not None and GROUP_ROUND_EPOCH != round_epoch:
-        # S2-W4fix(漏窗A): 生成期间发生/new, 迟到产物丢弃(不入库/不写水位/不ingest)
-        print(f"[chatapp] group: epoch changed, discard late output {char}", flush=True)
-        return None, 0
-    # S5 B2: 文本行先入(去掉[FILE:]占位), 再发群版媒体行(语音/图片, meta带speaker)
-    seq = 0
-    if final:
-        seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "assistant", "text", final,
-                                      None, {"mode": "group", "speaker": char})
-    mnote, media_seq = "", 0
-    try:
-        mnote, media_seq = await asyncio.to_thread(_emit_reply_media_group, char, raw, start - 2)
-    except Exception as e:
-        print(f"[chatapp] group: {char}: 媒体行产出失败: {e}", flush=True)
-    seq = max(seq, media_seq)
-    if media_seq and not final:
-        print(f"[chatapp] group: {char}: 回复含媒体行({media_seq}), 无文本正文", flush=True)
-    if not final and not mnote and not seq:
-        raise RuntimeError("产出为空")
-    GROUP_WATERMARKS[char] = seq
-    ingest_reply = (f"{final}\n{mnote}" if (final and mnote) else (final or mnote))
-    if ingest_reply.strip():
-        try:
-            await asyncio.to_thread(svc.ctx.ingest, GROUP_INTEL_USER_ID, trigger_summary, ingest_reply)
+                await asyncio.to_thread(_scrub_agent_history, char, svc)
+            except Exception as e:
+                print(f"[chatapp] group: {char}: CoT洗史失败: {e}", flush=True)
+            if _ERR_FENCE_RE.search(raw):
+                raise RuntimeError("agent内部错误围栏")
+            e_i = raw.find("!!!Error:")
+            if e_i >= 0:
+                detail = " ".join(raw[e_i + 9:e_i + 309].split())[:200]
+                raise RuntimeError(f"上游模型错误: {detail}")
+            t_i = raw.find("🛠️ Tool:")
+            if t_i >= 0:
+                raw = raw[:t_i]
+            _s6 = _scrub_cot(_LLM_RUNNING_RE.sub("", _FILE_TAG_RE.sub("", raw)))
+            final = build_done_text(_s6).strip() if _s6.strip() else ""
+            if round_epoch is not None and GROUP_ROUND_EPOCH != round_epoch:
+                # S2-W4fix(漏窗A): 生成期间发生/new, 迟到产物丢弃(不入库/不写水位/不ingest)
+                print(f"[chatapp] group: epoch changed, discard late output {char}", flush=True)
+                return None, 0
+            # S5 B2: 文本行先入(去掉[FILE:]占位), 再发群版媒体行(语音/图片, meta带speaker)
+            seq = 0
+            if final:
+                seq = await asyncio.to_thread(_insert_msg, GROUP_CHAR_ID, "assistant", "text", final,
+                                              None, {"mode": "group", "speaker": char})
+            mnote, media_seq = "", 0
+            try:
+                mnote, media_seq = await asyncio.to_thread(_emit_reply_media_group, char, raw, start - 2)
+            except Exception as e:
+                print(f"[chatapp] group: {char}: 媒体行产出失败: {e}", flush=True)
+            seq = max(seq, media_seq)
+            if media_seq and not final:
+                print(f"[chatapp] group: {char}: 回复含媒体行({media_seq}), 无文本正文", flush=True)
+            if not final and not mnote and not seq:
+                raise RuntimeError("产出为空")
+            GROUP_WATERMARKS[char] = seq
+            ingest_reply = (f"{final}\n{mnote}" if (final and mnote) else (final or mnote))
+            if ingest_reply.strip():
+                try:
+                    await asyncio.to_thread(svc.ctx.ingest, GROUP_INTEL_USER_ID, trigger_summary, ingest_reply)
+                except Exception as e:
+                    print(f"[chatapp] group: {char}: ingest failed: {e}", flush=True)
+            return final, seq
         except Exception as e:
-            print(f"[chatapp] group: {char}: ingest failed: {e}", flush=True)
-    return final, seq
+            if round_epoch is not None and GROUP_ROUND_EPOCH != round_epoch:
+                print(f"[chatapp] group: epoch changed, discard late output {char}", flush=True)
+                return None, 0
+            can_retry = (attempt == 1 and not isinstance(e, TimeoutError)
+                         and (str(e) == "产出为空" or _retryable(e)))
+            if can_retry:
+                print(f"[chatapp] group: {char}: 第1次生成失败({e}), 退避{GROUP_RETRY_BACKOFF_SEC}s后重试", flush=True)
+                await asyncio.sleep(GROUP_RETRY_BACKOFF_SEC)
+                continue
+            raise
 
 
 async def _group_round_run(trigger, epoch=None):
@@ -771,6 +799,17 @@ async def _group_round_run(trigger, epoch=None):
         except Exception as e:
             print(f"[chatapp] group: {char}: skipped ({e})", flush=True)
             GROUP_TYPING.pop(char, None)
+            if GROUP_ROUND_EPOCH != epoch:
+                print("[chatapp] group: epoch changed, abort round", flush=True)
+                break
+            try:   # 1231任务①: 重试后仍失败(含空产出/TimeoutError)插群系统行兜底, 不崩轮
+                txt = _group_fallback_line(char, e)
+                fseq = await asyncio.to_thread(
+                    _insert_msg, GROUP_CHAR_ID, "system", "text", txt, None,
+                    {"mode": "group", "system": True})
+                print(f"[chatapp] group: {char}: 系统行兜底 seq={fseq} {txt}", flush=True)
+            except Exception as e2:
+                print(f"[chatapp] group: {char}: 系统行兜底失败: {e2}", flush=True)
             continue
         if final is None:   # S2-W4fix(漏窗A): 迟到产物已丢弃, epoch已换 -> 整轮终止
             GROUP_TYPING.pop(char, None)
@@ -1053,16 +1092,54 @@ def _reset_agent_memory(char, pool=None):
     return False
 
 
-def _purge_memory_traces(char, role, content, msg_ts=0.0):
+def _memory_norm_text(s):
+    """1231: 记忆清理匹配用空白归一化(对齐_side_intel_clean, 群触发摘要会折叠空白)"""
+    return re.sub(r"\s+", " ", str(s or "").replace("\u2005", " ")).strip()
+
+
+def _group_text_hit(body_norm, target_norm):
+    """1231: 群记忆匹配 — 归一化后相等/双向包含(包含方≥4字防短串误伤)/组合行首尾段命中"""
+    if not body_norm or not target_norm:
+        return False
+    if body_norm == target_norm:
+        return True
+    if len(target_norm) >= 4 and target_norm in body_norm:
+        return True
+    if len(body_norm) >= 4 and body_norm in target_norm:
+        return True
+    # 群ingest把 final 与 mnote 拼成 "final\nmnote"(用户侧 trigger_summary 可能追加"\n[用户发图×N]")
+    if body_norm.startswith(target_norm + " ") or body_norm.endswith(" " + target_norm):
+        return True
+    return False
+
+
+def _purge_memory_traces(char, role, content, msg_ts=0.0, sid_suffix=None, match_mode="private"):
     """1101: 删消息联动清GA转录jsonl行+宫殿抽屉(防sweep复活/长期记忆残留)。
     匹配: sessionId={char}_wx_chatapp + role + 内容(原文或[分块i/n]切片), 时间最近锚±90s同批。
-    sweeper游标=timestamp制, 删行不会引起重复入库。"""
+    sweeper游标=timestamp制, 删行不会引起重复入库。
+    1231: 新增 sid_suffix(默认SERVICE_SOURCE=私聊)与 match_mode="group"(sid={char}_wx_group_chatapp,
+    内容可为字符串/列表, 空白归一化+双向包含+分块切片分段锚点; 默认private语义保持原样)。"""
     import re as _re
     import datetime as _dt
-    c = (content or "").strip()
-    if role not in ("user", "assistant") or len(c) < 4:
+    if role not in ("user", "assistant"):
         return {}
-    sid = f"{char}_wx_{SERVICE_SOURCE}"
+    is_group = (match_mode == "group")
+    if is_group:
+        items = list(content) if isinstance(content, (list, tuple, set)) else [content]
+        targets = []
+        for it in items:
+            s = str(it or "").strip()
+            if s:
+                targets.append((s, _memory_norm_text(s)))
+        if not targets:
+            return {}
+        c = ""
+    else:
+        c = (content or "").strip()
+        if len(c) < 4:
+            return {}
+    suffix = SERVICE_SOURCE if sid_suffix is None else str(sid_suffix)
+    sid = f"{char}_wx_{suffix}"
     fpath = os.path.join(GA_ROOT, "temp", f"{char}_wx.jsonl")
     if not os.path.isfile(fpath):
         return {}
@@ -1085,9 +1162,29 @@ def _purge_memory_traces(char, role, content, msg_ts=0.0):
         m = obj.get("message") or {}
         if obj.get("sessionId") != sid or m.get("role") != role:
             continue
-        body = chunk_re.sub("", (m.get("content") or "").strip())
-        if body == c or (len(body) >= 20 and body in c):
-            hits.append((i, obj.get("uuid") or "", _t(obj.get("timestamp"))))
+        raw_body = (m.get("content") or "").strip()
+        had_chunk = bool(chunk_re.match(raw_body))
+        body = chunk_re.sub("", raw_body)
+        if is_group:
+            bn = _memory_norm_text(body)
+            hit = any(_group_text_hit(bn, tn) for _t0, tn in targets)
+            if not hit and had_chunk and bn:
+                # 跨"final\nmnote"边界的分块: 整块未必包含于任一段, 按块内片段/首尾锚点补判
+                for _t0, tn in targets:
+                    if any(len(seg) >= 4 and seg in tn for seg in bn.split(" ")):
+                        hit = True
+                        break
+                    for anchor in (bn[:8], bn[-8:]):
+                        if len(anchor) >= 8 and anchor in tn:
+                            hit = True
+                            break
+                    if hit:
+                        break
+            if hit:
+                hits.append((i, obj.get("uuid") or "", _t(obj.get("timestamp"))))
+        else:
+            if body == c or (len(body) >= 20 and body in c):
+                hits.append((i, obj.get("uuid") or "", _t(obj.get("timestamp"))))
     if not hits:
         return {}
     anchor = min(hits, key=lambda h: abs(h[2] - (msg_ts or 0)))[2]
@@ -1123,11 +1220,12 @@ def _purge_memory_traces(char, role, content, msg_ts=0.0):
     return {"transcript_lines": len(drop), "drawers": removed}
 
 
-def _remove_agent_history_msg(char, role, content):
-    """切片7: 删除单条消息时同步抹除agent会话内存中的对应条目"""
+def _remove_agent_history_msg(char, role, content, pool=None):
+    """切片7: 删除单条消息时同步抹除agent会话内存中的对应条目
+    1231: pool可传GROUP_SERVICES复用清群agent内存(默认SERVICES私聊行为不变)"""
     if not content or not isinstance(content, str):
         return 0
-    svc = SERVICES.get(char)
+    svc = (SERVICES if pool is None else pool).get(char)
     if not svc or not svc.agent:
         return 0
     try:
@@ -1159,6 +1257,71 @@ def _remove_agent_history_msg(char, role, content):
     except Exception as e:
         print(f"[chatapp] {char}: remove agent msg error: {e}", flush=True)
         return 0
+
+
+def _group_media_note(kind, meta):
+    """1231: 群媒体行→宫殿/转录里对应的mnote文本(对齐_emit_media_row_group返回值)"""
+    meta = meta if isinstance(meta, dict) else {}
+    if kind == "voice":
+        return "[发过语音]"
+    if kind == "image_out":
+        desc = str(meta.get("desc") or "").strip()
+        return f"[发过图:{desc[:60]}]" if desc else "[发过图]"
+    return ""
+
+
+def _remove_group_agent_user_lines(content):
+    """1231: 群删user行→从各群agent历史user task_text中剔除'小墨: <内容>'行
+    (task_text多行无法整条删, 做行级近似清除; 返回剔除行数, fail-open)"""
+    target = _memory_norm_text(content)
+    if not target:
+        return 0
+    total = 0
+    for char in CHARS:
+        svc = GROUP_SERVICES.get(char)
+        if not svc or not getattr(svc, "agent", None):
+            continue
+        try:
+            hist = svc.agent.llmclient.backend.history
+            if not isinstance(hist, list):
+                continue
+            for msg in hist:
+                if not isinstance(msg, dict) or msg.get("role") != "user":
+                    continue
+                mc = msg.get("content")
+                blocks = []
+                if isinstance(mc, str):
+                    blocks.append(("str", mc))
+                elif isinstance(mc, list):
+                    for b in mc:
+                        if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str):
+                            blocks.append((b, b["text"]))
+                for key, txt in blocks:
+                    lines = txt.split("\n")
+                    keep = []
+                    removed = 0
+                    for ln in lines:
+                        if ln.startswith("小墨: "):
+                            payload = _memory_norm_text(ln[len("小墨: "):])
+                            if _group_text_hit(payload, target):
+                                removed += 1
+                                continue
+                        keep.append(ln)
+                    if not removed:
+                        continue
+                    new_txt = "\n".join(keep)
+                    if key == "str":
+                        msg["content"] = new_txt
+                    else:
+                        key["text"] = new_txt
+                    total += removed
+        except Exception as e:
+            print(f"[chatapp] group: msg_del 清{char}群agent history行失败: {e}", flush=True)
+    if total:
+        print(f"[chatapp] group: msg_del 从群agent内存剔除{total}行小墨消息", flush=True)
+    return total
+
+
 _IMG_EXT = (".jpg", ".jpeg", ".png", ".webp")
 
 
@@ -2902,7 +3065,7 @@ async def msg_del(request: Request):
     def _del_msg():
         with db() as conn:
             row = conn.execute(
-                "SELECT seq, role, kind, content, media_path FROM messages "
+                "SELECT seq, role, kind, content, media_path, ts FROM messages "
                 "WHERE seq=? AND char_id=?", (seq, char)).fetchone()
             if not row:
                 return False, None
@@ -2941,6 +3104,119 @@ async def msg_del(request: Request):
         except Exception as e:
             print(f"[chatapp] {char}: msg_del purge failed: {e}", flush=True)
 
+    return {"ok": True, "seq": seq}
+
+
+@app.post("/api/group/msg_del")
+async def group_msg_del(request: Request):
+    """1231: 群聊长按删除消息(对齐私聊四件套: DB行/媒体文件/群agent内存/转录jsonl+宫殿抽屉)
+    群无jobs表→跳过jobs清理; 系统行(g-sys)仅删DB; 群无localStorage缓存。"""
+    try:
+        body = await request.json()
+    except Exception:
+        return _err(400, "请求体不是合法JSON")
+    if not isinstance(body, dict):
+        return _err(400, "请求体须为JSON对象")
+    try:
+        seq = int(body.get("seq"))
+    except Exception:
+        return _err(400, "seq必须为整数")
+
+    def _del_msg():
+        with db() as conn:
+            row = conn.execute(
+                "SELECT seq, role, kind, content, media_path, meta, ts FROM messages "
+                "WHERE seq=? AND char_id=?", (seq, GROUP_CHAR_ID)).fetchone()
+            if not row:
+                return None
+            conn.execute("DELETE FROM messages WHERE seq=? AND char_id=?",
+                         (seq, GROUP_CHAR_ID))
+            return dict(row)
+
+    deleted_row = await asyncio.to_thread(_del_msg)
+    if not deleted_row:
+        return _err(404, "消息不存在或已删除")
+
+    # 联动清理本地媒体文件(照私聊_media_fp)
+    if deleted_row.get("media_path"):
+        fp = _media_fp(deleted_row["media_path"])
+        if fp and os.path.isfile(fp):
+            try:
+                os.unlink(fp)
+            except Exception:
+                pass
+
+    try:
+        meta = json.loads(deleted_row.get("meta")) if deleted_row.get("meta") else {}
+    except Exception:
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    role = deleted_row.get("role") or ""
+    kind = deleted_row.get("kind") or "text"
+    content = deleted_row.get("content") or ""
+    try:
+        msg_ts = float(deleted_row.get("ts") or 0)
+    except (TypeError, ValueError):
+        msg_ts = 0.0
+
+    # 系统行(g-sys, 含/new的meta.system assistant行/语音转码失败system行)只删DB, 无记忆清理
+    if role == "system" or kind == "system" or meta.get("system") is True:
+        print(f"[chatapp] group: msg_del seq={seq} system行仅删DB", flush=True)
+        return {"ok": True, "seq": seq}
+
+    purge = {"transcript_lines": 0, "drawers": 0}
+
+    def _acc(r):
+        if isinstance(r, dict):
+            purge["transcript_lines"] += int(r.get("transcript_lines") or 0)
+            purge["drawers"] += int(r.get("drawers") or 0)
+
+    try:
+        if role == "assistant":
+            speaker = str(meta.get("speaker") or "").strip()
+            if speaker not in CHARS:
+                print(f"[chatapp] group: msg_del seq={seq} assistant行缺有效speaker, 跳过记忆清理",
+                      flush=True)
+            else:
+                # 文本行匹配final原文; 媒体行(语音/图)匹配宫殿注记mnote(对齐ingest_reply)
+                if kind in ("voice", "image_out"):
+                    target = _group_media_note(kind, meta)
+                else:
+                    target = content
+                if target:
+                    r = await asyncio.to_thread(
+                        _purge_memory_traces, speaker, "assistant", target, msg_ts,
+                        sid_suffix=GROUP_INTEL_USER_ID, match_mode="group")
+                    _acc(r)
+                    await asyncio.to_thread(
+                        _remove_agent_history_msg, speaker, "assistant", target, GROUP_SERVICES)
+        elif role == "user":
+            targets = [content] if content else []
+            if kind == "image_in" and "[图片]" not in targets:
+                targets.append("[图片]")   # 群ingest用户侧=trigger_summary, 纯图轮记"[图片]"
+            if targets:
+                # 用户侧ingest入参=trigger_summary(含该内容), 对五角色各自群sid做子串/切片匹配
+                for c in CHARS:
+                    r = await asyncio.to_thread(
+                        _purge_memory_traces, c, "user", targets, msg_ts,
+                        sid_suffix=GROUP_INTEL_USER_ID, match_mode="group")
+                    _acc(r)
+                if kind == "image_in":
+                    print(f"[chatapp] group: msg_del seq={seq} image_in行清转录/宫殿"
+                          f"(纯图轮可定位; 文本附带图无独立trigger)", flush=True)
+                elif content:
+                    hl = await asyncio.to_thread(_remove_group_agent_user_lines, content)
+                    if hl:
+                        print(f"[chatapp] group: msg_del seq={seq} user行history行级剔除={hl}",
+                              flush=True)
+        else:
+            print(f"[chatapp] group: msg_del seq={seq} 未知role={role!r}, 仅删DB", flush=True)
+    except Exception as e:
+        print(f"[chatapp] group: msg_del seq={seq} 记忆清理失败: {e}", flush=True)
+
+    if purge["transcript_lines"] or purge["drawers"]:
+        print(f"[chatapp] group: msg_del seq={seq} purge {purge}", flush=True)
     return {"ok": True, "seq": seq}
 
 
